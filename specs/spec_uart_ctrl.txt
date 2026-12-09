@@ -1,0 +1,60 @@
+SPECIFICATION: uart_ctrl (Synthetic Public Demo)
+====================================================
+
+1. Overview
+Design a synthesizable Verilog-2001 module named `uart_ctrl` that integrates the
+existing repository modules `fifo_sync`, `baud_gen`, and `uart_tx` to provide a
+buffered UART transmitter controller.
+
+Note: Do NOT require or instantiate a `uart_rx` module; receive functionality is
+not part of this demo repository.
+
+2. Parameters
+- CLK_FREQ_HZ : Integer, default 50000000
+- BAUD_RATE   : Integer, default 115200
+- DATA_WIDTH  : Integer, default 8
+- FIFO_DEPTH  : Integer, default 16
+
+3. Port Table
+| Port Name   | Direction | Width      | Description                                   |
+|-------------|-----------|------------|-----------------------------------------------|
+| i_clk       | input     | 1          | System clock                                  |
+| i_rst_n     | input     | 1          | Active-low asynchronous reset                 |
+| i_wr_en     | input     | 1          | Write enable to push a byte into the TX FIFO  |
+| i_wr_data   | input     | DATA_WIDTH | Transmit byte to enqueue into the TX FIFO     |
+| o_fifo_full | output    | 1          | High when the internal TX FIFO is full        |
+| o_tx_serial | output    | 1          | UART serial transmit output (idle-high)       |
+| o_tx_busy   | output    | 1          | High when `uart_tx` is actively transmitting  |
+
+4. Functional Behavior
+- Reset Behavior:
+  On `i_rst_n == 0`, all internal control registers and state machines reset
+  asynchronously. `o_tx_serial` idles high (`1'b1`), `o_tx_busy` is `1'b0`, and
+  the FIFO is empty.
+- FIFO Behavior:
+  External logic pushes bytes using `i_wr_en` and `i_wr_data` into `fifo_sync`.
+  `o_fifo_full` directly reflects the FIFO full status (`o_full`).
+- Baud Generation:
+  `baud_gen` is instantiated with `CLK_FREQ_HZ` and `BAUD_RATE`, enabled when
+  the transmitter is busy (or continuously enabled), and supplies `o_baud_tick`
+  to `uart_tx`.
+- Controller Read & UART Transmission Handshake (No Dropped or Duplicated Bytes):
+  Because `fifo_sync` updates `o_rd_data` on the clock edge when `i_rd_en` is
+  asserted, the `uart_ctrl` control FSM must coordinate reading and starting:
+  - In `ST_IDLE`: if `!fifo_empty` and `!o_tx_busy`, assert `fifo_rd_en` for
+    exactly one clock cycle and transition to `ST_WAIT_DATA` (or `ST_LAUNCH`).
+  - In `ST_LAUNCH`: `fifo_sync`'s `o_rd_data` now holds the valid byte. Assert
+    `tx_start` for one clock cycle to `uart_tx` and transition to `ST_WAIT_DONE`.
+  - In `ST_WAIT_DONE`: wait until `o_tx_busy` deasserts (or `uart_tx` completes
+    the stop bit and returns to idle) before returning to `ST_IDLE`.
+  This single-byte pop-then-launch sequence guarantees no byte is dropped or
+  transmitted twice.
+
+5. Required Coding Style
+- Pure Verilog-2001 only (must compile with `iverilog -g2001`).
+- Use `i_` prefix for inputs and `o_` prefix for outputs.
+- Active-low asynchronous reset named `i_rst_n`.
+- Use `_q` for registered/current-state signals and `_d` for next-state signals.
+- Use `ST_` prefix for FSM localparams.
+- Use named port connections for all module instantiations (`fifo_sync`,
+  `baud_gen`, and `uart_tx`).

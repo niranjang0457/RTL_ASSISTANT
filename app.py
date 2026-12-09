@@ -1,0 +1,214 @@
+"""Streamlit UI for the local synthetic RTL-Assistant RAG demo."""
+
+import re
+
+import streamlit as st
+from pypdf import PdfReader
+
+from config import EMBED_MODEL, LLM_MODEL, OLLAMA_HOST, SPECS_DIR
+from indexer import build_index
+from rtl_agent import generate_rtl, retrieve, syntax_check  # noqa: F401
+
+
+def _read_uploaded_spec(uploaded_file) -> str:
+    """Read text from a .txt or text-based .pdf upload."""
+    name = uploaded_file.name.lower()
+    if name.endswith(".txt"):
+        return uploaded_file.read().decode("utf-8", errors="replace")
+    if name.endswith(".pdf"):
+        reader = PdfReader(uploaded_file)
+        pages = [page.extract_text() or "" for page in reader.pages]
+        text = "\n".join(pages).strip()
+        if not text:
+            raise ValueError(
+                "No extractable text found in PDF. Image-only scanned PDFs are not supported; "
+                "please upload a text-based PDF or .txt file."
+            )
+        return text
+    raise ValueError("Unsupported file type. Please upload a .txt or .pdf file.")
+
+
+def _build_markdown_report(title: str, result: dict) -> str:
+    """Build a downloadable Markdown summary report."""
+    report = result.get("syntax_report", {})
+    warnings = "\n".join(f"- {w}" for w in result.get("warnings", []))
+    retrieved_lines = "\n".join(
+        f"- `{r['module']}` (`{r['file']}`, score `{r['score']}`)"
+        for r in result.get("retrieved", [])
+    ) or "- None"
+
+    return (
+        f"# RTL-Assistant Draft Report ({title})\n\n"
+        f"> **Disclaimer:** Draft RTL only: must be reviewed, simulated, and verified by an RTL engineer before use.\n\n"
+        f"## Retrieved Modules\n{retrieved_lines}\n\n"
+        f"## Syntax Check\n"
+        f"- **Status:** `{report.get('status', 'unknown')}`\n"
+        f"- **Message:** {report.get('message', '')}\n\n"
+        f"```\n{report.get('output', '')}\n```\n\n"
+        f"## Warnings\n{warnings}\n\n"
+        f"## Generated RTL\n```verilog\n{result.get('rtl', '')}\n```\n\n"
+        f"## Generated Testbench\n```verilog\n{result.get('testbench', '')}\n```\n"
+    )
+
+
+def _render_result_tab(tab_label: str, result: dict, show_rag_details: bool) -> None:
+    """Render generation outputs, syntax report, and download buttons."""
+    st.warning(
+        "Draft RTL only: generated code must be reviewed, simulated, and verified by an RTL engineer before use."
+    )
+
+    for warn in result.get("warnings", []):
+        st.caption(f"Warning: {warn}")
+
+    rtl_code = result.get("rtl", "")
+    tb_code = result.get("testbench", "")
+    syntax_rep = result.get("syntax_report", {})
+
+    if show_rag_details:
+        retrieved = result.get("retrieved", [])
+        st.subheader("Retrieved Repository Context")
+        if not retrieved:
+            st.info("No matching repository modules were retrieved for this specification.")
+        else:
+            used_names = [
+                item["module"]
+                for item in retrieved
+                if re.search(rf"\b{re.escape(item['module'])}\b", rtl_code)
+            ]
+            st.write(
+                "**Retrieved module names referenced in generated RTL:** "
+                + (", ".join(f"`{m}`" for m in used_names) if used_names else "None")
+            )
+            for item in retrieved:
+                st.markdown(
+                    f"- **{item['module']}** (`{item['file']}`) — score: `{item['score']}` | ports: `{item['ports']}`"
+                )
+                with st.expander(f"View snippet: {item['module']} ({item['file']})"):
+                    st.code(item["code"], language="verilog")
+
+    st.subheader("Verilog-2001 Syntax Check (`iverilog -g2001`)")
+    status = syntax_rep.get("status", "unknown")
+    if status == "passed":
+        st.success(syntax_rep.get("message", "Passed"))
+    elif status == "skipped":
+        st.info(syntax_rep.get("message", "Skipped"))
+    else:
+        st.error(syntax_rep.get("message", "Failed"))
+    if syntax_rep.get("output"):
+        st.code(syntax_rep["output"], language="text")
+
+    st.subheader("Generated RTL")
+    st.code(rtl_code, language="verilog")
+
+    st.subheader("Generated Testbench")
+    st.code(tb_code, language="verilog")
+
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        st.download_button(
+            label="Download RTL (.v)",
+            data=rtl_code,
+            file_name=f"draft_{tab_label}.v",
+            mime="text/plain",
+            key=f"dl_rtl_{tab_label}",
+        )
+    with col2:
+        st.download_button(
+            label="Download Testbench (_tb.v)",
+            data=tb_code,
+            file_name=f"draft_{tab_label}_tb.v",
+            mime="text/plain",
+            key=f"dl_tb_{tab_label}",
+        )
+    with col3:
+        st.download_button(
+            label="Download Report (.md)",
+            data=_build_markdown_report(tab_label, result),
+            file_name=f"report_{tab_label}.md",
+            mime="text/markdown",
+            key=f"dl_md_{tab_label}",
+        )
+
+
+def main() -> None:
+    st.set_page_config(page_title="Local RTL-Assistant (RAG Demo)", layout="wide")
+    st.title("Local RTL-Assistant — Spec-to-RTL RAG Demo")
+    st.caption(
+        "Synthetic public demo only. Draft RTL must be reviewed and verified by an RTL engineer before use."
+    )
+
+    with st.sidebar:
+        st.header("Local Configuration")
+        st.info(f"Local Ollama endpoint configured: `{OLLAMA_HOST}`")
+        st.caption(
+            "Note: Local endpoint configuration and telemetry flags do not by themselves prove "
+            "a machine is physically air-gapped."
+        )
+        st.write(f"**LLM model:** `{LLM_MODEL}`")
+        st.write(f"**Embed model:** `{EMBED_MODEL}`")
+
+        st.divider()
+        st.header("Repository Index")
+        if st.button("Re-index Sample Repo", use_container_width=True):
+            try:
+                stats = build_index()
+                st.success(
+                    f"Indexed {stats['files']} files, {stats['modules']} modules, {stats['chunks']} chunks."
+                )
+            except Exception as exc:
+                st.error(f"Indexing error: {exc}")
+
+    if "spec_text" not in st.session_state:
+        st.session_state["spec_text"] = ""
+
+    st.subheader("1. Load or Enter Specification")
+    btn_col1, btn_col2 = st.columns(2)
+    with btn_col1:
+        if st.button("Load spec_uart_ctrl.txt (RAG Match)", use_container_width=True):
+            spec_path = SPECS_DIR / "spec_uart_ctrl.txt"
+            st.session_state["spec_text"] = spec_path.read_text(encoding="utf-8") if spec_path.exists() else ""
+    with btn_col2:
+        if st.button("Load spec_no_match.txt (No Repo Match)", use_container_width=True):
+            spec_path = SPECS_DIR / "spec_no_match.txt"
+            st.session_state["spec_text"] = spec_path.read_text(encoding="utf-8") if spec_path.exists() else ""
+
+    uploaded = st.file_uploader(
+        "Or upload a specification (.txt or text-based .pdf; image-only scanned PDFs are not supported)",
+        type=["txt", "pdf"],
+    )
+    if uploaded is not None:
+        try:
+            st.session_state["spec_text"] = _read_uploaded_spec(uploaded)
+        except Exception as exc:
+            st.error(str(exc))
+
+    spec_input = st.text_area(
+        "Specification Text",
+        key="spec_text",
+        height=260,
+        placeholder="Paste a Verilog-2001 module specification or load one of the sample specs above...",
+    )
+
+    if st.button("Generate RTL (RAG vs Plain AI)", type="primary"):
+        if not spec_input.strip():
+            st.error("Specification is empty. Please enter or load a specification first.")
+        else:
+            try:
+                with st.spinner("Generating with Repo Knowledge (RAG) and Plain AI via local Ollama..."):
+                    rag_result = generate_rtl(spec_input, use_rag=True)
+                    plain_result = generate_rtl(spec_input, use_rag=False)
+                st.session_state["rag_result"] = rag_result
+                st.session_state["plain_result"] = plain_result
+            except Exception as exc:
+                st.error(f"Generation failed: {exc}")
+
+    if "rag_result" in st.session_state and "plain_result" in st.session_state:
+        tab_rag, tab_plain = st.tabs(["With Repo Knowledge (RAG)", "Plain AI (No Repo)"])
+        with tab_rag:
+            _render_result_tab("rag", st.session_state["rag_result"], show_rag_details=True)
+        with tab_plain:
+            _render_result_tab("plain", st.session_state["plain_result"], show_rag_details=False)
+
+
+if __name__ == "__main__":
+    main()
