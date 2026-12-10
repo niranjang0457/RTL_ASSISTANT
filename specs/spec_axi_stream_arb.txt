@@ -1,0 +1,37 @@
+SPECIFICATION: axi_stream_arb (Synthetic Public Demo)
+========================================================
+
+1. Overview
+Design a synthesizable Verilog-2001 module named `axi_stream_arb` that arbitrates
+between 4 upstream Valid/Ready data streams in round-robin order and registers
+the winning stream through a pipeline skid buffer to break combinational ready
+timing paths.
+
+Reuse the existing repository modules `arbiter_rr` and `skid_buffer`.
+
+2. Parameters
+- NUM_CH     : Integer, default 4
+- DATA_WIDTH : Integer, default 32
+
+3. Port Table
+| Port Name  | Direction | Width                  | Description                                 |
+|------------|-----------|------------------------|---------------------------------------------|
+| i_clk      | input     | 1                      | System clock                                |
+| i_rst_n    | input     | 1                      | Active-low asynchronous reset               |
+| i_valid    | input     | NUM_CH                 | Per-channel upstream valid vector           |
+| o_ready    | output    | NUM_CH                 | Per-channel upstream ready vector           |
+| i_data_flat| input     | NUM_CH * DATA_WIDTH    | Flattened upstream data bus                 |
+| o_valid    | output    | 1                      | Arbitrated downstream valid                 |
+| i_ready    | input     | 1                      | Downstream ready                            |
+| o_data     | output    | DATA_WIDTH             | Arbitrated downstream data                  |
+
+4. Functional Behavior
+- Use `arbiter_rr` to select one active requester from `i_valid` when the
+  downstream `skid_buffer` is ready (`skid_ready`).
+- Multiplex the winning channel's slice from `i_data_flat` into `skid_buffer`.
+- Assert `o_ready[ch]` only for the granted channel when `skid_ready` is high.
+
+5. Required Coding Style
+- Pure Verilog-2001 only (must compile with `iverilog -g2001`).
+- Active-low asynchronous reset named `i_rst_n`, `i_`/`o_` port prefixes,
+  `_q`/`_d` register naming, and named port connections.

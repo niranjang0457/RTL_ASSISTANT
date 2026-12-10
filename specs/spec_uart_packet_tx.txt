@@ -1,0 +1,42 @@
+SPECIFICATION: uart_packet_tx (Synthetic Public Demo)
+========================================================
+
+1. Overview
+Design a synthesizable Verilog-2001 module named `uart_packet_tx` that accepts
+payload bytes into a synchronous FIFO, computes a running CRC-16-CCITT checksum
+over the frame, and transmits the payload bytes followed by the 2-byte CRC
+(high byte then low byte) over UART.
+
+Reuse the existing repository modules `fifo_sync`, `crc16_ccitt`, `baud_gen`,
+and `uart_tx`.
+
+2. Parameters
+- CLK_FREQ_HZ : Integer, default 50000000
+- BAUD_RATE   : Integer, default 115200
+- FIFO_DEPTH  : Integer, default 16
+
+3. Port Table
+| Port Name    | Direction | Width | Description                                      |
+|--------------|-----------|-------|--------------------------------------------------|
+| i_clk        | input     | 1     | System clock                                     |
+| i_rst_n      | input     | 1     | Active-low asynchronous reset                    |
+| i_wr_en      | input     | 1     | Push payload byte into TX FIFO                   |
+| i_wr_data    | input     | 8     | Payload byte to enqueue                          |
+| i_send_frame | input     | 1     | Start transmitting all queued bytes + CRC-16     |
+| o_fifo_full  | output    | 1     | High when TX FIFO is full                        |
+| o_tx_serial  | output    | 1     | UART serial output (idle-high)                   |
+| o_tx_busy    | output    | 1     | High while packet transmission is in progress    |
+
+4. Functional Behavior
+- In `ST_IDLE`, `o_tx_busy` is low and `crc16_ccitt` is cleared when
+  `i_send_frame` asserts.
+- While the FIFO is not empty, pop each byte from `fifo_sync`, feed it to
+  `crc16_ccitt` (`i_data_valid`), and transmit it via `uart_tx` using
+  `baud_gen` ticks.
+- Once the FIFO empties, transmit `o_crc[15:8]` followed by `o_crc[7:0]`, then
+  return to `ST_IDLE`.
+
+5. Required Coding Style
+- Pure Verilog-2001 only (must compile with `iverilog -g2001`).
+- Active-low asynchronous reset named `i_rst_n`, `i_`/`o_` port prefixes,
+  `_q`/`_d` register naming, `ST_` FSM localparams, and named port connections.

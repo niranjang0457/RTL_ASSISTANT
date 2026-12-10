@@ -1,13 +1,21 @@
 """Streamlit UI for the local synthetic RTL-Assistant RAG demo."""
 
+from pathlib import Path
 import re
 
 import streamlit as st
 from pypdf import PdfReader
 
-from config import EMBED_MODEL, LLM_MODEL, OLLAMA_HOST, SPECS_DIR
+from config import EMBED_MODEL, LLM_MODEL, OLLAMA_HOST, SPECS_DIR, TEMPERATURE, TOP_K
 from indexer import build_index
-from rtl_agent import generate_rtl, retrieve, syntax_check  # noqa: F401
+from rtl_agent import (
+    check_environment,
+    generate_rtl,
+    get_catalog,
+    retrieve,  # noqa: F401
+    save_outputs,
+    syntax_check,  # noqa: F401
+)
 
 
 def _read_uploaded_spec(uploaded_file) -> str:
@@ -28,10 +36,20 @@ def _read_uploaded_spec(uploaded_file) -> str:
     raise ValueError("Unsupported file type. Please upload a .txt or .pdf file.")
 
 
+def _list_sample_specs() -> list[Path]:
+    """Return sorted sample specification files in `specs/`."""
+    if not SPECS_DIR.is_dir():
+        return []
+    return sorted(p for p in SPECS_DIR.glob("*.txt") if p.is_file())
+
+
 def _build_markdown_report(title: str, result: dict) -> str:
     """Build a downloadable Markdown summary report."""
     report = result.get("syntax_report", {})
+    sim_rep = result.get("sim_report", {})
+    lint_items = result.get("lint_findings", [])
     warnings = "\n".join(f"- {w}" for w in result.get("warnings", []))
+    lint_lines = "\n".join(f"- {item}" for item in lint_items) if lint_items else "- None"
     retrieved_lines = "\n".join(
         f"- `{r['module']}` (`{r['file']}`, score `{r['score']}`)"
         for r in result.get("retrieved", [])
@@ -41,18 +59,33 @@ def _build_markdown_report(title: str, result: dict) -> str:
         f"# RTL-Assistant Draft Report ({title})\n\n"
         f"> **Disclaimer:** Draft RTL only: must be reviewed, simulated, and verified by an RTL engineer before use.\n\n"
         f"## Retrieved Modules\n{retrieved_lines}\n\n"
-        f"## Syntax Check\n"
+        f"## Syntax Check (`iverilog -g2001`)\n"
         f"- **Status:** `{report.get('status', 'unknown')}`\n"
         f"- **Message:** {report.get('message', '')}\n\n"
         f"```\n{report.get('output', '')}\n```\n\n"
+        f"## Simulation Check (`vvp`)\n"
+        f"- **Status:** `{sim_rep.get('status', 'skipped')}`\n"
+        f"- **Message:** {sim_rep.get('message', '')}\n\n"
+        f"```\n{sim_rep.get('output', '')}\n```\n\n"
+        f"## Static Lint Notes\n{lint_lines}\n\n"
         f"## Warnings\n{warnings}\n\n"
         f"## Generated RTL\n```verilog\n{result.get('rtl', '')}\n```\n\n"
         f"## Generated Testbench\n```verilog\n{result.get('testbench', '')}\n```\n"
     )
 
 
+def _count_reused_modules(result: dict) -> list[str]:
+    """Return retrieved module names referenced in the generated RTL."""
+    rtl_code = result.get("rtl", "")
+    return [
+        item["module"]
+        for item in result.get("retrieved", [])
+        if re.search(rf"\b{re.escape(item['module'])}\b", rtl_code)
+    ]
+
+
 def _render_result_tab(tab_label: str, result: dict, show_rag_details: bool) -> None:
-    """Render generation outputs, syntax report, and download buttons."""
+    """Render generation outputs, syntax/sim/lint reports, and export buttons."""
     st.warning(
         "Draft RTL only: generated code must be reviewed, simulated, and verified by an RTL engineer before use."
     )
@@ -63,6 +96,8 @@ def _render_result_tab(tab_label: str, result: dict, show_rag_details: bool) -> 
     rtl_code = result.get("rtl", "")
     tb_code = result.get("testbench", "")
     syntax_rep = result.get("syntax_report", {})
+    sim_rep = result.get("sim_report", {})
+    lint_findings = result.get("lint_findings", [])
 
     if show_rag_details:
         retrieved = result.get("retrieved", [])
@@ -70,32 +105,51 @@ def _render_result_tab(tab_label: str, result: dict, show_rag_details: bool) -> 
         if not retrieved:
             st.info("No matching repository modules were retrieved for this specification.")
         else:
-            used_names = [
-                item["module"]
-                for item in retrieved
-                if re.search(rf"\b{re.escape(item['module'])}\b", rtl_code)
-            ]
+            used_names = _count_reused_modules(result)
             st.write(
                 "**Retrieved module names referenced in generated RTL:** "
                 + (", ".join(f"`{m}`" for m in used_names) if used_names else "None")
             )
             for item in retrieved:
+                params_str = item.get("parameters") or "none"
                 st.markdown(
-                    f"- **{item['module']}** (`{item['file']}`) — score: `{item['score']}` | ports: `{item['ports']}`"
+                    f"- **{item['module']}** (`{item['file']}`) — score: `{item['score']}` | "
+                    f"params: `{params_str}` | ports: `{item['ports']}`"
                 )
                 with st.expander(f"View snippet: {item['module']} ({item['file']})"):
                     st.code(item["code"], language="verilog")
 
-    st.subheader("Verilog-2001 Syntax Check (`iverilog -g2001`)")
-    status = syntax_rep.get("status", "unknown")
-    if status == "passed":
-        st.success(syntax_rep.get("message", "Passed"))
-    elif status == "skipped":
-        st.info(syntax_rep.get("message", "Skipped"))
+    check_col1, check_col2 = st.columns(2)
+    with check_col1:
+        st.subheader("Verilog-2001 Syntax Check (`iverilog -g2001`)")
+        status = syntax_rep.get("status", "unknown")
+        if status == "passed":
+            st.success(syntax_rep.get("message", "Passed"))
+        elif status == "skipped":
+            st.info(syntax_rep.get("message", "Skipped"))
+        else:
+            st.error(syntax_rep.get("message", "Failed"))
+        if syntax_rep.get("output"):
+            st.code(syntax_rep["output"], language="text")
+
+    with check_col2:
+        st.subheader("Simulation Check (`vvp`)")
+        sim_status = sim_rep.get("status", "skipped")
+        if sim_status == "passed":
+            st.success(sim_rep.get("message", "Passed"))
+        elif sim_status == "skipped":
+            st.info(sim_rep.get("message", "Skipped"))
+        else:
+            st.error(sim_rep.get("message", "Failed"))
+        if sim_rep.get("output"):
+            st.code(sim_rep["output"], language="text")
+
+    if lint_findings:
+        with st.expander(f"Static Verilog-2001 Lint Notes ({len(lint_findings)})", expanded=True):
+            for note in lint_findings:
+                st.write(f"- {note}")
     else:
-        st.error(syntax_rep.get("message", "Failed"))
-    if syntax_rep.get("output"):
-        st.code(syntax_rep["output"], language="text")
+        st.caption("Static Verilog-2001 lint checks: no issues flagged.")
 
     st.subheader("Generated RTL")
     st.code(rtl_code, language="verilog")
@@ -103,7 +157,7 @@ def _render_result_tab(tab_label: str, result: dict, show_rag_details: bool) -> 
     st.subheader("Generated Testbench")
     st.code(tb_code, language="verilog")
 
-    col1, col2, col3 = st.columns(3)
+    col1, col2, col3, col4 = st.columns(4)
     with col1:
         st.download_button(
             label="Download RTL (.v)",
@@ -111,6 +165,7 @@ def _render_result_tab(tab_label: str, result: dict, show_rag_details: bool) -> 
             file_name=f"draft_{tab_label}.v",
             mime="text/plain",
             key=f"dl_rtl_{tab_label}",
+            use_container_width=True,
         )
     with col2:
         st.download_button(
@@ -119,6 +174,7 @@ def _render_result_tab(tab_label: str, result: dict, show_rag_details: bool) -> 
             file_name=f"draft_{tab_label}_tb.v",
             mime="text/plain",
             key=f"dl_tb_{tab_label}",
+            use_container_width=True,
         )
     with col3:
         st.download_button(
@@ -127,7 +183,12 @@ def _render_result_tab(tab_label: str, result: dict, show_rag_details: bool) -> 
             file_name=f"report_{tab_label}.md",
             mime="text/markdown",
             key=f"dl_md_{tab_label}",
+            use_container_width=True,
         )
+    with col4:
+        if st.button("Save to outputs/", key=f"save_out_{tab_label}", use_container_width=True):
+            saved = save_outputs(f"draft_{tab_label}", result)
+            st.success(f"Saved to `{saved['rtl'].parent.name}/{saved['rtl'].name}`")
 
 
 def main() -> None:
@@ -139,13 +200,31 @@ def main() -> None:
 
     with st.sidebar:
         st.header("Local Configuration")
-        st.info(f"Local Ollama endpoint configured: `{OLLAMA_HOST}`")
+        st.info(f"Local Ollama endpoint: `{OLLAMA_HOST}`")
         st.caption(
             "Note: Local endpoint configuration and telemetry flags do not by themselves prove "
             "a machine is physically air-gapped."
         )
         st.write(f"**LLM model:** `{LLM_MODEL}`")
         st.write(f"**Embed model:** `{EMBED_MODEL}`")
+
+        env_status = check_environment()
+        with st.expander("Environment & Tooling Status", expanded=False):
+            st.write(f"- **Ollama server:** {'Online' if env_status['ollama_reachable'] else 'Offline'}")
+            st.write(f"- **LLM ready:** {'Yes' if env_status['llm_ready'] else 'No'}")
+            st.write(f"- **Embed model ready:** {'Yes' if env_status['embed_ready'] else 'No'}")
+            st.write(f"- **iverilog:** {'Installed' if env_status['iverilog'] else 'Not found'}")
+            st.write(f"- **vvp:** {'Installed' if env_status['vvp'] else 'Not found'}")
+            st.write(f"- **Indexed modules:** `{env_status['indexed_modules']}`")
+            if env_status["error"]:
+                st.caption(f"Ollama note: {env_status['error']}")
+
+        st.divider()
+        st.header("Generation Settings")
+        top_k = st.slider("Retrieved IP count (TOP_K)", min_value=1, max_value=8, value=TOP_K)
+        temperature = st.slider("Temperature", min_value=0.0, max_value=0.8, value=float(TEMPERATURE), step=0.05)
+        run_sim = st.checkbox("Run `vvp` simulation after compile", value=True)
+        compare_plain = st.checkbox("Compare against Plain AI (No Repo)", value=True)
 
         st.divider()
         st.header("Repository Index")
@@ -158,11 +237,21 @@ def main() -> None:
             except Exception as exc:
                 st.error(f"Indexing error: {exc}")
 
+        catalog = get_catalog()
+        with st.expander(f"Indexed IP Catalog ({len(catalog)} modules)"):
+            if not catalog:
+                st.caption("No indexed modules yet. Click 'Re-index Sample Repo'.")
+            else:
+                for item in catalog:
+                    st.markdown(f"**`{item['module']}`** (`{item['file']}`)")
+                    if item.get("description"):
+                        st.caption(item["description"])
+
     if "spec_text" not in st.session_state:
         st.session_state["spec_text"] = ""
 
     st.subheader("1. Load or Enter Specification")
-    btn_col1, btn_col2 = st.columns(2)
+    btn_col1, btn_col2, sel_col = st.columns([1, 1, 2])
     with btn_col1:
         if st.button("Load spec_uart_ctrl.txt (RAG Match)", use_container_width=True):
             spec_path = SPECS_DIR / "spec_uart_ctrl.txt"
@@ -171,6 +260,13 @@ def main() -> None:
         if st.button("Load spec_no_match.txt (No Repo Match)", use_container_width=True):
             spec_path = SPECS_DIR / "spec_no_match.txt"
             st.session_state["spec_text"] = spec_path.read_text(encoding="utf-8") if spec_path.exists() else ""
+    with sel_col:
+        sample_specs = _list_sample_specs()
+        if sample_specs:
+            spec_names = ["(Choose any sample spec...)"] + [p.name for p in sample_specs]
+            chosen = st.selectbox("Sample Specifications", spec_names, label_visibility="collapsed")
+            if chosen != "(Choose any sample spec...)" and st.button("Load Selected Spec", use_container_width=True):
+                st.session_state["spec_text"] = (SPECS_DIR / chosen).read_text(encoding="utf-8")
 
     uploaded = st.file_uploader(
         "Or upload a specification (.txt or text-based .pdf; image-only scanned PDFs are not supported)",
@@ -189,25 +285,62 @@ def main() -> None:
         placeholder="Paste a Verilog-2001 module specification or load one of the sample specs above...",
     )
 
-    if st.button("Generate RTL (RAG vs Plain AI)", type="primary"):
+    btn_label = "Generate RTL (RAG vs Plain AI)" if compare_plain else "Generate RTL (RAG Only)"
+    if st.button(btn_label, type="primary"):
         if not spec_input.strip():
             st.error("Specification is empty. Please enter or load a specification first.")
         else:
             try:
-                with st.spinner("Generating with Repo Knowledge (RAG) and Plain AI via local Ollama..."):
-                    rag_result = generate_rtl(spec_input, use_rag=True)
-                    plain_result = generate_rtl(spec_input, use_rag=False)
+                status_box = st.empty()
+
+                def _progress(msg: str) -> None:
+                    status_box.info(msg)
+
+                with st.spinner("Running local RTL-Assistant pipeline..."):
+                    rag_result = generate_rtl(
+                        spec_input,
+                        use_rag=True,
+                        top_k=top_k,
+                        temperature=temperature,
+                        run_sim=run_sim,
+                        progress_cb=_progress,
+                    )
+                    plain_result = (
+                        generate_rtl(
+                            spec_input,
+                            use_rag=False,
+                            top_k=top_k,
+                            temperature=temperature,
+                            run_sim=run_sim,
+                            progress_cb=_progress,
+                        )
+                        if compare_plain
+                        else None
+                    )
+                status_box.empty()
                 st.session_state["rag_result"] = rag_result
                 st.session_state["plain_result"] = plain_result
             except Exception as exc:
                 st.error(f"Generation failed: {exc}")
 
-    if "rag_result" in st.session_state and "plain_result" in st.session_state:
-        tab_rag, tab_plain = st.tabs(["With Repo Knowledge (RAG)", "Plain AI (No Repo)"])
-        with tab_rag:
-            _render_result_tab("rag", st.session_state["rag_result"], show_rag_details=True)
-        with tab_plain:
-            _render_result_tab("plain", st.session_state["plain_result"], show_rag_details=False)
+    if "rag_result" in st.session_state:
+        rag_res = st.session_state["rag_result"]
+        plain_res = st.session_state.get("plain_result")
+
+        if plain_res is not None:
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("RAG Syntax", rag_res["syntax_report"]["status"].upper())
+            m2.metric("Plain AI Syntax", plain_res["syntax_report"]["status"].upper())
+            m3.metric("RAG Reused IPs", len(_count_reused_modules(rag_res)))
+            m4.metric("RAG Lint Notes", len(rag_res.get("lint_findings", [])))
+
+            tab_rag, tab_plain = st.tabs(["With Repo Knowledge (RAG)", "Plain AI (No Repo)"])
+            with tab_rag:
+                _render_result_tab("rag", rag_res, show_rag_details=True)
+            with tab_plain:
+                _render_result_tab("plain", plain_res, show_rag_details=False)
+        else:
+            _render_result_tab("rag", rag_res, show_rag_details=True)
 
 
 if __name__ == "__main__":

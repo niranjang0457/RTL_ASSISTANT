@@ -1,5 +1,6 @@
 """Local Verilog/SystemVerilog repository indexer using Ollama + ChromaDB."""
 
+import argparse
 from pathlib import Path
 import re
 from typing import Any
@@ -25,6 +26,8 @@ else:
     _OLLAMA_IMPORT_ERROR = None
 
 
+_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_LINE_COMMENT_RE = re.compile(r"//.*?$", re.MULTILINE)
 _MODULE_BLOCK_RE = re.compile(
     r"\bmodule\s+([A-Za-z_][A-Za-z0-9_$]*)\b.*?\bendmodule\b",
     re.DOTALL,
@@ -33,10 +36,16 @@ _PORT_DECL_RE = re.compile(
     r"\b(?:input|output|inout)\b[^;,\)]*?\b([A-Za-z_][A-Za-z0-9_$]*)\s*(?=[,\)\n;]|$)",
     re.MULTILINE,
 )
+_PARAM_DECL_RE = re.compile(
+    r"\bparameter\b(?:\s+(?:integer|real|realtime|time|signed|\[[^\]]+\]))*\s+([A-Za-z_][A-Za-z0-9_$]*)\s*=",
+    re.MULTILINE,
+)
 _INSTANCE_RE = re.compile(
     r"^\s*([A-Za-z_][A-Za-z0-9_$]*)\s*(?:#\s*\([^;]*?\)\s*)?([A-Za-z_][A-Za-z0-9_$]*)\s*\(",
     re.MULTILINE | re.DOTALL,
 )
+_DESC_LINE_RE = re.compile(r"^\s*//\s*Description\s*:\s*(.+)$", re.MULTILINE | re.IGNORECASE)
+
 _VERILOG_KEYWORDS = {
     "module",
     "endmodule",
@@ -56,20 +65,32 @@ _VERILOG_KEYWORDS = {
     "case",
     "endcase",
     "for",
+    "while",
+    "repeat",
     "begin",
     "end",
     "function",
     "endfunction",
+    "task",
+    "endtask",
     "generate",
     "endgenerate",
+    "initial",
 }
+
+
+def _strip_comments(code: str) -> str:
+    """Remove `/* ... */` and `// ...` comments from Verilog source."""
+    without_block = _BLOCK_COMMENT_RE.sub("", code)
+    return _LINE_COMMENT_RE.sub("", without_block)
 
 
 def _extract_ports(module_code: str) -> list[str]:
     """Extract port names from a Verilog module header/body."""
+    cleaned = _strip_comments(module_code)
     ports: list[str] = []
     seen: set[str] = set()
-    for match in _PORT_DECL_RE.finditer(module_code):
+    for match in _PORT_DECL_RE.finditer(cleaned):
         name = match.group(1)
         if name not in seen and name not in _VERILOG_KEYWORDS:
             seen.add(name)
@@ -77,16 +98,45 @@ def _extract_ports(module_code: str) -> list[str]:
     return ports
 
 
+def _extract_parameters(module_code: str) -> list[str]:
+    """Extract parameter names from a Verilog module."""
+    cleaned = _strip_comments(module_code)
+    params: list[str] = []
+    seen: set[str] = set()
+    for match in _PARAM_DECL_RE.finditer(cleaned):
+        name = match.group(1)
+        if name not in seen and name not in _VERILOG_KEYWORDS:
+            seen.add(name)
+            params.append(name)
+    return params
+
+
 def _extract_submodules(module_code: str, own_name: str) -> list[str]:
     """Extract instantiated submodule names from a Verilog module."""
+    cleaned = _strip_comments(module_code)
     subs: list[str] = []
     seen: set[str] = set()
-    for match in _INSTANCE_RE.finditer(module_code):
+    for match in _INSTANCE_RE.finditer(cleaned):
         mod_type = match.group(1)
         if mod_type != own_name and mod_type not in _VERILOG_KEYWORDS and mod_type not in seen:
             seen.add(mod_type)
             subs.append(mod_type)
     return subs
+
+
+def _extract_description(source: str) -> str:
+    """Extract an optional `// Description: ...` header summary."""
+    match = _DESC_LINE_RE.search(source)
+    return match.group(1).strip() if match else ""
+
+
+def _is_testbench_path(file_path: Path, repo_root: Path) -> bool:
+    """Return True if a file lives under a `tb/` folder or ends with `_tb.v`/`_tb.sv`."""
+    rel_parts = file_path.relative_to(repo_root).parts
+    if any(part.lower() in {"tb", "testbench", "testbenches", "sim"} for part in rel_parts[:-1]):
+        return True
+    stem_lower = file_path.stem.lower()
+    return stem_lower.endswith("_tb") or stem_lower.startswith("tb_")
 
 
 def _split_with_overlap(text: str, max_chars: int, overlap: int) -> list[str]:
@@ -144,8 +194,12 @@ def _embed_text(client: Any, text: str) -> list[float]:
         raise RuntimeError(f"Local Ollama embedding failed: {msg}") from exc
 
 
-def build_index(repo_dir: Path = config.REPO_DIR, db_dir: Path = config.DB_DIR) -> dict[str, int]:
-    """Index `.v` and `.sv` files in `repo_dir` into a local ChromaDB collection."""
+def build_index(
+    repo_dir: Path = config.REPO_DIR,
+    db_dir: Path = config.DB_DIR,
+    include_tb: bool = False,
+) -> dict[str, int]:
+    """Index `.v` and `.sv` IP modules in `repo_dir` into a local ChromaDB collection."""
     if chromadb is None:
         raise RuntimeError(f"chromadb is not installed ({_CHROMA_IMPORT_ERROR}). Run: pip install -r requirements.txt")
     if ollama is None:
@@ -157,10 +211,14 @@ def build_index(repo_dir: Path = config.REPO_DIR, db_dir: Path = config.DB_DIR) 
         raise FileNotFoundError(f"Repository directory not found: {repo_path}")
 
     rtl_files = sorted(
-        p for p in repo_path.rglob("*") if p.is_file() and p.suffix.lower() in {".v", ".sv"}
+        p
+        for p in repo_path.rglob("*")
+        if p.is_file()
+        and p.suffix.lower() in {".v", ".sv"}
+        and (include_tb or not _is_testbench_path(p, repo_path))
     )
     if not rtl_files:
-        raise FileNotFoundError(f"No .v or .sv files found under {repo_path}")
+        raise FileNotFoundError(f"No .v or .sv IP files found under {repo_path}")
 
     db_path.mkdir(parents=True, exist_ok=True)
     chroma_client = chromadb.PersistentClient(
@@ -189,6 +247,7 @@ def build_index(repo_dir: Path = config.REPO_DIR, db_dir: Path = config.DB_DIR) 
     for file_path in rtl_files:
         rel_path = file_path.relative_to(repo_path).as_posix()
         source = file_path.read_text(encoding="utf-8", errors="replace")
+        file_desc = _extract_description(source)
 
         matches = list(_MODULE_BLOCK_RE.finditer(source))
         blocks: list[tuple[str, str]] = []
@@ -201,6 +260,7 @@ def build_index(repo_dir: Path = config.REPO_DIR, db_dir: Path = config.DB_DIR) 
         for mod_idx, (mod_name, block_code) in enumerate(blocks):
             module_names.add(mod_name)
             ports = _extract_ports(block_code)
+            params = _extract_parameters(block_code)
             submodules = _extract_submodules(block_code, mod_name)
             chunks = _split_with_overlap(block_code, config.MAX_CHUNK_CHARS, config.CHUNK_OVERLAP)
 
@@ -214,7 +274,9 @@ def build_index(repo_dir: Path = config.REPO_DIR, db_dir: Path = config.DB_DIR) 
                         "file": rel_path,
                         "module": mod_name,
                         "ports": ", ".join(ports),
+                        "parameters": ", ".join(params),
                         "submodules": ", ".join(submodules),
+                        "description": file_desc,
                     }
                 )
 
@@ -232,9 +294,18 @@ def build_index(repo_dir: Path = config.REPO_DIR, db_dir: Path = config.DB_DIR) 
     }
 
 
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Index local Verilog/SystemVerilog IP modules into ChromaDB.")
+    parser.add_argument("--repo-dir", type=Path, default=config.REPO_DIR, help="Path to RTL repository directory.")
+    parser.add_argument("--db-dir", type=Path, default=config.DB_DIR, help="Path to ChromaDB persistence directory.")
+    parser.add_argument("--include-tb", action="store_true", help="Also index testbench files (*_tb.v, tb/).")
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
+    args = _parse_args()
     try:
-        stats = build_index()
+        stats = build_index(repo_dir=args.repo_dir, db_dir=args.db_dir, include_tb=args.include_tb)
         print(f"Indexed {stats['files']} files, {stats['modules']} modules, {stats['chunks']} chunks.")
     except Exception as err:
         print(f"Indexing failed: {err}")

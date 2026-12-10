@@ -1,14 +1,15 @@
-"""Local RAG retrieval, Verilog-2001 syntax checking, and RTL drafting agent."""
+"""Local RAG retrieval, Verilog-2001 syntax/lint/simulation checking, and RTL drafting agent."""
 
+from datetime import datetime
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
-from typing import Any
+from typing import Any, Callable
 
 import config  # noqa: F401 - ensures telemetry/offline env vars are set first
-from indexer import _embed_text
+from indexer import _embed_text, _strip_comments
 
 try:
     import chromadb
@@ -27,6 +28,17 @@ DRAFT_WARNING = (
     "Draft RTL only: must be reviewed, simulated, and verified by an RTL engineer before use."
 )
 
+_SV_ONLY_PATTERNS: list[tuple[str, str]] = [
+    (r"\blogic\b", "SystemVerilog keyword `logic` detected (use `wire`/`reg` for Verilog-2001)."),
+    (r"\balways_ff\b", "SystemVerilog `always_ff` detected (use `always @(posedge ...)`)."),
+    (r"\balways_comb\b", "SystemVerilog `always_comb` detected (use `always @(*)`)."),
+    (r"\balways_latch\b", "SystemVerilog `always_latch` detected."),
+    (r"\benum\b", "SystemVerilog `enum` detected (use `localparam` in Verilog-2001)."),
+    (r"\btypedef\b", "SystemVerilog `typedef` detected."),
+    (r"\$clog2\b", "SystemVerilog `$clog2` detected (use a Verilog-2001 `clog2_v2k` function)."),
+    (r"\binterface\b", "SystemVerilog `interface` detected."),
+]
+
 
 def _get_collection() -> Any:
     """Return the persisted ChromaDB collection, or None if missing."""
@@ -43,7 +55,7 @@ def _get_collection() -> Any:
 
 
 def _get_indexed_catalog(collection: Any) -> list[dict[str, str]]:
-    """Build a compact catalog of indexed modules and their ports."""
+    """Build a compact catalog of indexed modules and their ports/parameters."""
     if collection is None:
         return []
     data = collection.get(include=["metadatas"])
@@ -61,9 +73,52 @@ def _get_indexed_catalog(collection: Any) -> list[dict[str, str]]:
                     "module": mod,
                     "file": str(meta.get("file", "")),
                     "ports": str(meta.get("ports", "")),
+                    "parameters": str(meta.get("parameters", "")),
+                    "submodules": str(meta.get("submodules", "")),
+                    "description": str(meta.get("description", "")),
                 }
             )
     return sorted(catalog, key=lambda item: item["module"])
+
+
+def get_catalog() -> list[dict[str, str]]:
+    """Return the currently indexed IP module catalog."""
+    return _get_indexed_catalog(_get_collection())
+
+
+def check_environment() -> dict[str, Any]:
+    """Inspect local Ollama server, installed models, iverilog/vvp, and ChromaDB index."""
+    status: dict[str, Any] = {
+        "iverilog": bool(shutil.which("iverilog")),
+        "vvp": bool(shutil.which("vvp")),
+        "ollama_reachable": False,
+        "ollama_models": [],
+        "llm_ready": False,
+        "embed_ready": False,
+        "indexed_modules": len(get_catalog()),
+        "error": "",
+    }
+    if ollama is None:
+        status["error"] = "Python package `ollama` is not installed."
+        return status
+    try:
+        client = ollama.Client(host=config.OLLAMA_HOST)
+        resp = client.list()
+        raw_models = resp.get("models", []) if isinstance(resp, dict) else getattr(resp, "models", []) or []
+        names: list[str] = []
+        for m in raw_models:
+            name = m.get("model") or m.get("name") if isinstance(m, dict) else getattr(m, "model", None) or getattr(m, "name", None)
+            if name:
+                names.append(str(name))
+        status["ollama_reachable"] = True
+        status["ollama_models"] = names
+        status["llm_ready"] = any(m == config.LLM_MODEL or m.startswith(f"{config.LLM_MODEL}:") for m in names)
+        status["embed_ready"] = any(
+            m == config.EMBED_MODEL or m.startswith(f"{config.EMBED_MODEL}:") for m in names
+        )
+    except Exception as exc:
+        status["error"] = str(exc)
+    return status
 
 
 def retrieve(spec_text: str, top_k: int = config.TOP_K) -> list[dict[str, Any]]:
@@ -94,6 +149,8 @@ def retrieve(spec_text: str, top_k: int = config.TOP_K) -> list[dict[str, Any]]:
                 "file": str(meta.get("file", "")),
                 "module": mod_name,
                 "ports": str(meta.get("ports", "")),
+                "parameters": str(meta.get("parameters", "")),
+                "description": str(meta.get("description", "")),
                 "code": doc,
                 "score": 1.0,
             }
@@ -124,12 +181,37 @@ def retrieve(spec_text: str, top_k: int = config.TOP_K) -> list[dict[str, Any]]:
                     "file": file_name,
                     "module": mod_name,
                     "ports": str(meta.get("ports", "")),
+                    "parameters": str(meta.get("parameters", "")),
+                    "description": str(meta.get("description", "")),
                     "code": doc,
                     "score": sim_score,
                 }
 
     ranked = sorted(results_by_key.values(), key=lambda item: item["score"], reverse=True)
     return ranked[:top_k]
+
+
+def lint_rtl(rtl: str) -> list[str]:
+    """Run lightweight static Verilog-2001 style and sanity checks on generated RTL."""
+    if not rtl.strip():
+        return ["RTL code is empty."]
+
+    findings: list[str] = []
+    cleaned = _strip_comments(rtl)
+
+    for pattern, message in _SV_ONLY_PATTERNS:
+        if re.search(pattern, cleaned):
+            findings.append(message)
+
+    if re.search(r"\balways(?:_ff)?\s*@\s*\(\s*posedge\b", cleaned) and not re.search(r"\bi_rst_n\b", cleaned):
+        findings.append("Sequential logic detected without standard active-low reset `i_rst_n`.")
+
+    case_count = len(re.findall(r"\bcase\s*\(", cleaned))
+    default_count = len(re.findall(r"\bdefault\s*:", cleaned))
+    if case_count > default_count:
+        findings.append("One or more `case` statements may be missing a `default:` branch.")
+
+    return findings
 
 
 def syntax_check(rtl: str, tb: str) -> dict[str, Any]:
@@ -184,7 +266,81 @@ def syntax_check(rtl: str, tb: str) -> dict[str, Any]:
         }
 
 
-def _call_local_llm(prompt: str) -> str:
+def simulate_rtl(rtl: str, tb: str, timeout_sec: int = 10) -> dict[str, Any]:
+    """Compile RTL + testbench with `iverilog -g2001` and run `vvp` simulation."""
+    iverilog_bin = shutil.which("iverilog")
+    vvp_bin = shutil.which("vvp")
+    if not iverilog_bin or not vvp_bin:
+        return {
+            "status": "skipped",
+            "passed": None,
+            "message": "Icarus Verilog (`iverilog`/`vvp`) is not installed; simulation skipped.",
+            "output": "",
+        }
+    if not rtl.strip() or not tb.strip():
+        return {
+            "status": "skipped",
+            "passed": None,
+            "message": "Both RTL and testbench are required for simulation; skipped.",
+            "output": "",
+        }
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        rtl_file = tmp_path / "design.v"
+        tb_file = tmp_path / "design_tb.v"
+        out_vvp = tmp_path / "sim.vvp"
+        rtl_file.write_text(rtl, encoding="utf-8")
+        tb_file.write_text(tb, encoding="utf-8")
+
+        compile_cmd = [iverilog_bin, "-g2001", "-Wall", "-o", str(out_vvp)]
+        if Path(config.REPO_DIR).is_dir():
+            compile_cmd.extend(["-y", str(config.REPO_DIR)])
+        compile_cmd.extend([str(rtl_file), str(tb_file)])
+
+        cproc = subprocess.run(compile_cmd, capture_output=True, text=True, check=False)
+        if cproc.returncode != 0:
+            return {
+                "status": "failed",
+                "passed": False,
+                "message": "Simulation skipped because compilation failed.",
+                "output": (cproc.stdout + "\n" + cproc.stderr).strip(),
+            }
+
+        try:
+            sproc = subprocess.run(
+                [vvp_bin, str(out_vvp)],
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "status": "timeout",
+                "passed": False,
+                "message": f"Simulation timed out after {timeout_sec}s (possible missing $finish).",
+                "output": "",
+            }
+
+        sim_out = (sproc.stdout + "\n" + sproc.stderr).strip()
+        has_fail = bool(re.search(r"\b(FAIL|ERROR|FATAL)\b", sim_out))
+        if sproc.returncode == 0 and not has_fail:
+            return {
+                "status": "passed",
+                "passed": True,
+                "message": "vvp simulation completed with no reported failures.",
+                "output": sim_out,
+            }
+        return {
+            "status": "failed",
+            "passed": False,
+            "message": "vvp simulation reported failures or non-zero exit.",
+            "output": sim_out,
+        }
+
+
+def _call_local_llm(prompt: str, temperature: float = config.TEMPERATURE) -> str:
     """Call the local Ollama chat endpoint only."""
     if ollama is None:
         raise RuntimeError("Python package `ollama` is not installed. Run: pip install -r requirements.txt")
@@ -204,7 +360,7 @@ def _call_local_llm(prompt: str) -> str:
                 },
                 {"role": "user", "content": prompt},
             ],
-            options={"temperature": config.TEMPERATURE},
+            options={"temperature": temperature},
         )
     except Exception as exc:
         msg = str(exc)
@@ -259,7 +415,8 @@ def _build_prompt(
         "- Pure Verilog-2001 only (must compile with `iverilog -g2001`).\n"
         "- Active-low asynchronous reset named `i_rst_n`, `i_`/`o_` port prefixes, "
         "`_q`/`_d` registers, `ST_` FSM localparams, and named port connections.\n"
-        "- Return ONLY the RTL and a self-checking Verilog-2001 testbench wrapped in exact delimiters:\n"
+        "- Include a self-checking testbench that prints `PASS` or `FAIL` and calls `$finish`.\n"
+        "- Return ONLY the RTL and testbench wrapped in exact delimiters:\n"
         "===RTL_START===\n<rtl code>\n===RTL_END===\n"
         "===TB_START===\n<testbench code>\n===TB_END===\n"
     )
@@ -268,7 +425,7 @@ def _build_prompt(
         return f"Draft Verilog-2001 RTL and testbench for this specification.\n\n{format_instructions}\nSPECIFICATION:\n{spec_text}"
 
     catalog_lines = [
-        f"- {item['module']} (file: {item['file']}, ports: {item['ports']})"
+        f"- {item['module']} (file: {item['file']}, params: {item.get('parameters', '') or 'none'}, ports: {item['ports']})"
         for item in catalog
     ]
     catalog_block = "\n".join(catalog_lines) if catalog_lines else "(No indexed modules found)"
@@ -277,6 +434,7 @@ def _build_prompt(
     for item in retrieved:
         snippet_blocks.append(
             f"### Module: {item['module']} | File: {item['file']} | Score: {item['score']}\n"
+            f"Parameters: {item.get('parameters', '') or 'none'}\n"
             f"Ports: {item['ports']}\n```verilog\n{item['code']}\n```"
         )
     snippets_text = "\n\n".join(snippet_blocks) if snippet_blocks else "(No matching repository modules retrieved)"
@@ -284,7 +442,7 @@ def _build_prompt(
     return (
         "Draft Verilog-2001 RTL and a testbench for the specification below.\n"
         "If existing indexed modules match the specification, reuse them with their EXACT "
-        "module and port names. Never claim a missing module was retrieved.\n\n"
+        "module, parameter, and port names. Never claim a missing module was retrieved.\n\n"
         f"{format_instructions}\n"
         f"INDEXED MODULE CATALOG:\n{catalog_block}\n\n"
         f"RETRIEVED REPOSITORY SNIPPETS:\n{snippets_text}\n\n"
@@ -292,32 +450,109 @@ def _build_prompt(
     )
 
 
-def generate_rtl(spec_text: str, use_rag: bool = True) -> dict[str, Any]:
+def save_outputs(prefix: str, result: dict[str, Any], output_dir: Path = config.OUTPUT_DIR) -> dict[str, Path]:
+    """Save generated RTL, testbench, and summary report to `output_dir`."""
+    out_path = Path(output_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    safe_prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", prefix).strip("_") or "draft"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    base = f"{safe_prefix}_{stamp}"
+
+    rtl_path = out_path / f"{base}.v"
+    tb_path = out_path / f"{base}_tb.v"
+    md_path = out_path / f"{base}_report.md"
+
+    rtl_path.write_text(result.get("rtl", ""), encoding="utf-8")
+    tb_path.write_text(result.get("testbench", ""), encoding="utf-8")
+
+    syntax_rep = result.get("syntax_report", {})
+    sim_rep = result.get("sim_report", {})
+    lint_items = result.get("lint_findings", [])
+    retrieved = result.get("retrieved", [])
+
+    md_lines = [
+        f"# RTL-Assistant Draft Report ({base})",
+        "",
+        f"> **Disclaimer:** {DRAFT_WARNING}",
+        "",
+        "## Retrieved Modules",
+    ]
+    if retrieved:
+        for r in retrieved:
+            md_lines.append(f"- `{r['module']}` (`{r['file']}`, score `{r['score']}`)")
+    else:
+        md_lines.append("- None")
+
+    md_lines.extend(
+        [
+            "",
+            "## Syntax Check (`iverilog -g2001`)",
+            f"- **Status:** `{syntax_rep.get('status', 'unknown')}`",
+            f"- **Message:** {syntax_rep.get('message', '')}",
+            "",
+            "## Simulation Check (`vvp`)",
+            f"- **Status:** `{sim_rep.get('status', 'skipped')}`",
+            f"- **Message:** {sim_rep.get('message', '')}",
+            "",
+            "## Static Lint Notes",
+            *(f"- {note}" for note in (lint_items or ["None"])),
+            "",
+            "## Generated RTL",
+            "```verilog",
+            result.get("rtl", ""),
+            "```",
+            "",
+            "## Generated Testbench",
+            "```verilog",
+            result.get("testbench", ""),
+            "```",
+        ]
+    )
+    md_path.write_text("\n".join(md_lines), encoding="utf-8")
+    return {"rtl": rtl_path, "tb": tb_path, "report": md_path}
+
+
+def generate_rtl(
+    spec_text: str,
+    use_rag: bool = True,
+    top_k: int = config.TOP_K,
+    temperature: float = config.TEMPERATURE,
+    run_sim: bool = False,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
     """Generate draft Verilog-2001 RTL + testbench and run up to 2 syntax repairs."""
     warnings: list[str] = [DRAFT_WARNING]
     if not spec_text.strip():
         raise ValueError("Specification text is empty. Please provide a specification.")
 
+    def _notify(msg: str) -> None:
+        if progress_cb is not None:
+            progress_cb(msg)
+
     retrieved: list[dict[str, Any]] = []
     catalog: list[dict[str, str]] = []
     if use_rag:
+        _notify("Retrieving matching IP modules from local ChromaDB...")
         collection = _get_collection()
         catalog = _get_indexed_catalog(collection)
-        retrieved = retrieve(spec_text, top_k=config.TOP_K)
+        retrieved = retrieve(spec_text, top_k=top_k)
         if not retrieved:
             warnings.append("No matching modules were retrieved from the local index.")
 
+    _notify("Drafting Verilog-2001 RTL & testbench via local Ollama...")
     prompt = _build_prompt(spec_text, use_rag, catalog, retrieved)
-    raw_output = _call_local_llm(prompt)
+    raw_output = _call_local_llm(prompt, temperature=temperature)
     rtl, tb, parse_warnings = _parse_rtl_and_tb(raw_output)
     warnings.extend(parse_warnings)
 
+    _notify("Running `iverilog -g2001` syntax check...")
     report = syntax_check(rtl, tb)
 
     # At most two repair attempts if compilation fails.
     attempts = 0
     while report["status"] == "failed" and attempts < 2:
         attempts += 1
+        _notify(f"Repairing syntax error (attempt {attempts}/2)...")
         repair_prompt = (
             f"Your previous Verilog-2001 output failed `iverilog -g2001` compilation.\n"
             f"Compiler error:\n{report['output']}\n\n"
@@ -326,7 +561,7 @@ def generate_rtl(spec_text: str, use_rag: bool = True) -> dict[str, Any]:
             f"Original specification:\n{spec_text}\n\n"
             f"Previous RTL:\n{rtl}\n\nPrevious Testbench:\n{tb}"
         )
-        raw_output = _call_local_llm(repair_prompt)
+        raw_output = _call_local_llm(repair_prompt, temperature=temperature)
         rtl, tb, repair_parse_warnings = _parse_rtl_and_tb(raw_output)
         warnings.extend(repair_parse_warnings)
         report = syntax_check(rtl, tb)
@@ -334,11 +569,24 @@ def generate_rtl(spec_text: str, use_rag: bool = True) -> dict[str, Any]:
     if attempts > 0:
         warnings.append(f"Performed {attempts} automated syntax-repair attempt(s); final status: {report['status']}.")
 
+    lint_findings = lint_rtl(rtl)
+    sim_report: dict[str, Any] = {
+        "status": "skipped",
+        "passed": None,
+        "message": "Simulation not requested.",
+        "output": "",
+    }
+    if run_sim and report["status"] == "passed":
+        _notify("Running `vvp` simulation...")
+        sim_report = simulate_rtl(rtl, tb)
+
     return {
         "rtl": rtl,
         "testbench": tb,
         "retrieved": retrieved,
         "prompt_used": prompt,
         "syntax_report": report,
+        "sim_report": sim_report,
+        "lint_findings": lint_findings,
         "warnings": warnings,
     }
