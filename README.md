@@ -1,25 +1,74 @@
 # Local RTL-Assistant — Spec-to-RTL RAG Prototype
 
-A local-only, privacy-first **Spec-to-RTL** prototype built with **Ollama**, **ChromaDB**, and **Streamlit** for evaluation and demonstration in restricted or government PSU engineering environments.
+A local-only, privacy-first **Spec-to-RTL** engineering assistant built with **Ollama**, **ChromaDB**, **Streamlit**, and open-source EDA tools (**Icarus Verilog**, **Verilator**, **Yosys**).
 
-All demonstration files in this repository (`sample_repo/` and `specs/`) are **100% synthetic public examples** designed to show how an organization can index its own internal IP blocks locally and draft Verilog-2001 RTL without sending source code or specifications to external cloud APIs.
+All demonstration files in this repository (`sample_repo/` and `specs/`) are **100% synthetic public examples** designed to show how an organization can index its internal IP library locally and draft **Verilog-2001** RTL without sending specifications or proprietary RTL to external cloud APIs.
 
-> **Engineering Disclaimer:** Generated RTL is a **draft only**. Automated retrieval, static lint checks, `iverilog -g2001` syntax checks, and `vvp` simulations do not prove timing closure or synthesis readiness. All generated RTL must be reviewed, simulated, and verified by an RTL engineer before use.
-
----
-
-## Key Prototype Capabilities
-- **Local-Only Inference & Embeddings:** Configured to use only the local Ollama server (`http://127.0.0.1:11434`), with ChromaDB/Streamlit telemetry disabled. *(Note: software configuration alone does not prove a machine is physically air-gapped; physical network isolation must be verified at the system/network level.)*
-- **Repository-Aware RTL Drafting (RAG):** Indexes Verilog/SystemVerilog IP modules (`module ... endmodule`), parameters, ports, descriptions, and submodule instantiations into a persistent local ChromaDB vector store (`chroma_db/`), while excluding testbench files (`*_tb.v`, `tb/`) from IP retrieval.
-- **Rich Synthetic IP Library (`sample_repo/`):** Includes 31 synthesizable Verilog-2001 modules (`apb_slave_regs`, `arbiter_fixed`, `arbiter_rr`, `axi_lite_slave`, `axi_stream_fifo`, `axis_pipeline_stage`, `barrel_shifter`, `baud_gen`, `clk_divider`, `crc16_ccitt`, `debouncer`, `edge_detector`, `fifo_async_gray`, `fifo_sync`, `gray_counter`, `i2c_master`, `i2c_slave`, `lfsr_prng`, `moving_avg_filter`, `priority_encoder`, `pulse_sync`, `pwm_gen`, `reset_sync`, `skid_buffer`, `spi_master`, `spi_slave`, `sync_2ff`, `timer_32bit`, `uart_rx`, `uart_tx`, `watchdog_timer`) plus 31 matching self-checking testbenches in `sample_repo/tb/`.
-- **Side-by-Side Comparison:** Compares **With Repo Knowledge (RAG)** against **Plain AI (No Repo)** on the same specification, highlighting reused IP modules, syntax/simulation metrics, and exact port names.
-- **No-Match Handling & Lexical Fallback:** Demonstrates via `specs/spec_no_match.txt` that when no matching IP exists in the repository, the assistant does not fabricate a repo match and still drafts a standalone module, with automatic lexical fallback if ChromaDB/Ollama embeddings are unavailable.
-- **Automated Verilog-2001 Syntax, Lint, Synthesis & Simulation:** Compiles drafted RTL and testbenches using `iverilog -g2001 -Wall` (with up to two automated repair attempts if compilation fails), runs enhanced static Verilog-2001 lint checks, optionally runs `verilator --lint-only -Wall`, `yosys` synthesis-readiness (`hierarchy; proc; check`), and `vvp` simulation, and exports `.v`, `_tb.v`, and `.md` reports.
-- **IP Library Explorer & CLI (`cli.py`):** Browse, filter, and batch-verify any sample IP directly in the Streamlit UI, or run `python cli.py check`, `python cli.py list-ips`, `python cli.py retrieve --spec ...`, `python cli.py verify-repo`, `python cli.py index`, and `python cli.py generate` from the terminal.
+> **Engineering Disclaimer:** Generated RTL is a **draft only**. Automated retrieval, static lint checks, `iverilog -g2001` syntax checks, `vvp` simulations, Verilator lint, and Yosys synthesis checks do not prove timing closure or silicon readiness. All generated RTL must be reviewed, simulated, and verified by an RTL engineer before use.
 
 ---
 
-## Sample Specifications (`specs/`)
+## How It Works (Architecture & Pipeline)
+
+1. **Local IP Indexing (`indexer.py`)**
+   - Scans `sample_repo/` for `.v` and `.sv` IP modules (automatically excluding testbenches in `tb/` or `*_tb.v`).
+   - Extracts module names, parameters, ports, `// Description:` headers, and submodule instantiations.
+   - Embeds chunks using local Ollama (`nomic-embed-text`) and stores them in a persistent local ChromaDB collection (`chroma_db/`).
+
+2. **Hybrid Retrieval + Submodule Dependency Expansion (`rtl_agent.py`)**
+   - Combines **exact module-name matching** with **local ChromaDB vector search**.
+   - Automatically falls back to **weighted lexical retrieval** (scoring module names, descriptions, and ports) if ChromaDB or Ollama embeddings are unavailable.
+   - Expands retrieved results with **direct submodule dependencies** (for example, retrieving `axi_stream_fifo` also surfaces `fifo_sync`) so the LLM receives complete interface context.
+
+3. **Verilog-2001 Drafting & Automated Repair (`rtl_agent.py`)**
+   - Prompts the local Ollama coding model (`qwen2.5-coder:7b` by default) to draft pure Verilog-2001 RTL + a self-checking testbench using strict coding conventions (`i_rst_n`, `i_`/`o_` prefixes, `_q`/`_d` registers, `ST_` FSM states, named port connections).
+   - **Syntax Repair Loop:** Compiles with `iverilog -g2001 -Wall`; if compilation fails, feeds the compiler error back to the LLM for up to **2 automated repair attempts**.
+   - **Simulation-Feedback Repair:** Runs `vvp` simulation (with VCD waveform capture); if simulation fails, attempts **1 simulation-feedback repair**.
+
+4. **Multi-Tool Verification & Reporting**
+   - **Static Verilog-2001 Lint (`lint_rtl`):** Flags SystemVerilog-only keywords (`logic`, `always_ff`, `always_comb`, `enum`, `typedef`, `$clog2`), missing `i_rst_n`, missing `default:` branches in `case`, blocking/non-blocking misuse, explicit combinational sensitivity lists, unbalanced `module`/`endmodule`, and non-synthesizable constructs (`initial`, `#` delays, `$display`/`$finish` in RTL).
+   - **Verilator (`verilator --lint-only -Wall`):** Strict lint check (optional; skipped cleanly if not installed).
+   - **Yosys (`hierarchy; proc; opt_clean; check -assert; stat`):** Synthesis-readiness check reporting total cells, flip-flops, combinational cells, and wires (optional; skipped cleanly if not installed).
+   - **Exports:** Saves or downloads `.v`, `_tb.v`, `.vcd` waveforms, and unified `.md` verification reports.
+
+---
+
+## Repository Structure
+
+```text
+RTL_Assistant/
+├── app.py                  # Streamlit UI (Workbench + IP Library Explorer)
+├── cli.py                  # Command-line interface (check, list-ips, retrieve, verify-repo, index, generate)
+├── rtl_agent.py            # RAG retrieval, LLM drafting, repair loops, lint, Verilator/Yosys/vvp runners
+├── indexer.py              # Verilog parser & ChromaDB/Ollama local indexer
+├── config.py               # Telemetry-off flags, local paths, Ollama endpoint & model settings
+├── sample_repo/            # 31 synthetic Verilog-2001 IP modules
+│   └── tb/                 # 31 matching self-checking Verilog-2001 testbenches
+├── specs/                  # 15 sample specification files (.txt)
+├── tests/                  # Unit & full-repo simulation tests (unittest)
+├── outputs/                # Saved generated RTL, testbenches, and Markdown reports
+└── requirements.txt        # Python dependencies
+```
+
+---
+
+## Synthetic IP Library (`sample_repo/` — 31 Modules)
+
+| Category | Modules |
+|---|---|
+| **Bus & Streaming Interfaces** | `apb_slave_regs`, `axi_lite_slave`, `axi_stream_fifo`, `axis_pipeline_stage`, `skid_buffer` |
+| **CDC & Reset** | `fifo_async_gray`, `gray_counter`, `pulse_sync`, `reset_sync`, `sync_2ff` |
+| **Buffers & Arbiters** | `arbiter_fixed`, `arbiter_rr`, `fifo_sync`, `priority_encoder` |
+| **Serial Peripherals** | `baud_gen`, `i2c_master`, `i2c_slave`, `spi_master`, `spi_slave`, `uart_rx`, `uart_tx` |
+| **DSP, Math & Timing** | `barrel_shifter`, `clk_divider`, `crc16_ccitt`, `lfsr_prng`, `moving_avg_filter`, `pwm_gen`, `timer_32bit`, `watchdog_timer` |
+| **Input Conditioning** | `debouncer`, `edge_detector` |
+
+Every module in `sample_repo/` has a matching self-checking testbench in `sample_repo/tb/<module>_tb.v` that prints `PASS:` or `FAIL:` and finishes cleanly.
+
+---
+
+## Sample Specifications (`specs/` — 15 Scenarios)
+
 | Spec File | Scenario | Expected Reused Repository IPs |
 |---|---|---|
 | `spec_uart_ctrl.txt` | Buffered UART TX controller (RAG Match) | `fifo_sync`, `baud_gen`, `uart_tx` |
@@ -40,50 +89,78 @@ All demonstration files in this repository (`sample_repo/` and `specs/`) are **1
 
 ---
 
-## Pre-Demo Environment Checklist
+## Setup & Installation
 
-### 1. Verify Local Ollama Models
-Ensure Ollama is running locally (`http://127.0.0.1:11434`) and check the exact model tags installed:
+### 1. Python Environment
 ```bash
+python -m venv .venv
+source .venv/bin/activate   # Windows: .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+### 2. Local Ollama Models (Required for LLM Generation & Vector Embeddings)
+Ensure Ollama is running locally (`http://127.0.0.1:11434`) and pull your models while online:
+```bash
+ollama pull qwen2.5-coder:7b
+ollama pull nomic-embed-text
 ollama list
 ```
-- Confirm a local coding LLM (e.g., Qwen) and the embedding model `nomic-embed-text` are present.
-- `nomic-embed-text` is required for RAG embeddings and must be pulled **while online** before an offline demonstration:
-```bash
-ollama pull nomic-embed-text
-```
-- Set `RTL_LLM_MODEL` and `RTL_EMBED_MODEL` to the **exact tags** shown by `ollama list`:
-```powershell
-# Windows PowerShell
-$env:RTL_LLM_MODEL = "qwen2.5-coder:7b"
-$env:RTL_EMBED_MODEL = "nomic-embed-text"
-```
+Set environment variables if your model tags differ from the defaults:
 ```bash
 # Linux / macOS
 export RTL_LLM_MODEL="qwen2.5-coder:7b"
 export RTL_EMBED_MODEL="nomic-embed-text"
 ```
-
-### 2. Create Virtual Environment & Install Python Dependencies
-```bash
-python -m venv .venv
-source .venv/bin/activate   # or .\.venv\Scripts\Activate.ps1 on Windows
-pip install -r requirements.txt
+```powershell
+# Windows PowerShell
+$env:RTL_LLM_MODEL = "qwen2.5-coder:7b"
+$env:RTL_EMBED_MODEL = "nomic-embed-text"
 ```
-*(Optional: Install **Icarus Verilog** (`iverilog` + `vvp`) and add it to `PATH` to enable automatic Verilog-2001 compilation and simulation in the UI. If absent, those checks cleanly report `skipped`.)*
+*(Note: Telemetry and offline environment variables are set in `config.py`, but software configuration alone does not prove physical air-gapped isolation.)*
 
-### 3. Index the Sample Repository
+### 3. EDA Tools (Optional, Recommended)
+- **Icarus Verilog (`iverilog` + `vvp`):** Enables Verilog-2001 compilation, automated syntax repair, and simulation.
+- **Verilator (`verilator`):** Enables strict `--lint-only -Wall` checks.
+- **Yosys (`yosys`):** Enables synthesis-readiness checks and cell/flip-flop statistics.
+
+If any EDA tool is absent from `PATH`, its checks cleanly report `skipped`.
+
+---
+
+## Usage
+
+### Streamlit Web UI
 ```bash
-python indexer.py
+streamlit run app.py
+```
+Open `http://localhost:8501` in your browser:
+- **Spec-to-RTL Workbench:** Load a sample spec (or upload `.txt`/`.pdf`), click **Preview Retrieved IPs** to inspect RAG/lexical matches without calling the LLM, or click **Generate RTL** to compare **With Repo Knowledge (RAG)** side-by-side against **Plain AI (No Repo)** with live EDA checks and `.v`/`_tb.v`/`.vcd`/`.md` downloads.
+- **IP Library Explorer:** Search and filter all 31 sample IPs, run **Verify All Repo IPs (Batch)** across the entire library, or run live **iverilog + vvp + Verilator + Yosys** verification on any individual module.
+
+### Command-Line Interface (`cli.py`)
+```bash
+# Check Ollama, models, ChromaDB index, and installed EDA tools
+python cli.py check
+
+# List all 31 sample_repo IPs (add --json for machine-readable output)
+python cli.py list-ips
+
+# Preview RAG/lexical retrieval for a spec (works even without Ollama)
+python cli.py retrieve --spec specs/spec_prng_crc_bist.txt
+
+# Build or rebuild the local ChromaDB vector index
+python cli.py index
+
+# Compile and simulate all 31 sample_repo IPs (with optional Yosys & Verilator)
+python cli.py verify-repo --yosys --verilator
+
+# Generate RTL from a specification (--no-rag for Plain AI, --sim for vvp, --save to outputs/)
+python cli.py generate --spec specs/spec_uart_ctrl.txt --sim --save
 ```
 
-### 4. Run Unit & RTL Simulation Tests
+### Run Unit & RTL Simulation Tests
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-### 5. Launch the Prototype UI
-```bash
-streamlit run app.py
-```
-Open the local URL printed by Streamlit (typically `http://localhost:8501`). See [DEMO_NOTES.md](DEMO_NOTES.md) for the step-by-step demonstration script.
+See [DEMO_NOTES.md](DEMO_NOTES.md) for a step-by-step demonstration script.
