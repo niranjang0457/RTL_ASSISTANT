@@ -27,6 +27,7 @@ from rtl_agent import (
     _parse_rtl_and_tb,
     build_markdown_report,
     extract_rtl_summary,
+    generate_port_instantiation,
     lint_rtl,
     save_outputs,
     simulate_rtl,
@@ -128,8 +129,16 @@ class AgentHelpersTests(unittest.TestCase):
 
     def test_scan_repo_discovers_all_modules(self) -> None:
         mods = scan_repo()
-        self.assertGreaterEqual(len(mods), 31)
+        self.assertGreaterEqual(len(mods), 40)
         self.assertTrue(all(m["tb_file"] for m in mods))
+
+    def test_generate_port_instantiation(self) -> None:
+        snippet = generate_port_instantiation("dual_port_ram")
+        self.assertIn("dual_port_ram #(", snippet)
+        self.assertIn(".DATA_WIDTH(DATA_WIDTH)", snippet)
+        self.assertIn(") u_dual_port_ram (", snippet)
+        self.assertIn(".i_clk(i_clk)", snippet)
+        self.assertIn(".o_rdata_b(o_rdata_b)", snippet)
 
     def test_lint_rtl_flags_nonsynthesizable_constructs(self) -> None:
         bad_rtl = """
@@ -187,7 +196,7 @@ class AgentHelpersTests(unittest.TestCase):
 class SampleRepoRtlTests(unittest.TestCase):
     def test_all_sample_modules_compile_cleanly(self) -> None:
         v_files = sorted(config.REPO_DIR.glob("*.v"))
-        self.assertGreaterEqual(len(v_files), 31)
+        self.assertGreaterEqual(len(v_files), 40)
         for v_file in v_files:
             with self.subTest(module=v_file.name):
                 res = syntax_check(v_file.read_text(encoding="utf-8"), "")
@@ -196,7 +205,7 @@ class SampleRepoRtlTests(unittest.TestCase):
     def test_all_sample_testbenches_simulate_pass(self) -> None:
         tb_dir = config.REPO_DIR / "tb"
         tb_files = sorted(tb_dir.glob("*_tb.v"))
-        self.assertGreaterEqual(len(tb_files), 31)
+        self.assertGreaterEqual(len(tb_files), 40)
         for tb_file in tb_files:
             mod_name = tb_file.stem.removesuffix("_tb") + ".v"
             rtl_file = config.REPO_DIR / mod_name
@@ -218,10 +227,13 @@ class SampleRepoRtlTests(unittest.TestCase):
         self.assertGreater(res["vcd_summary"].get("signal_count", 0), 0)
 
     @unittest.skipUnless(shutil.which("verilator"), "verilator not installed")
-    def test_verilator_lint_on_sample_module(self) -> None:
-        rtl = (config.REPO_DIR / "edge_detector.v").read_text(encoding="utf-8")
-        res = verilator_lint(rtl)
-        self.assertEqual(res["status"], "passed", msg=res["output"])
+    def test_verilator_lint_on_all_sample_modules(self) -> None:
+        v_files = sorted(config.REPO_DIR.glob("*.v"))
+        self.assertGreaterEqual(len(v_files), 40)
+        for v_file in v_files:
+            with self.subTest(module=v_file.name):
+                res = verilator_lint(v_file.read_text(encoding="utf-8"))
+                self.assertEqual(res["status"], "passed", msg=res["output"])
 
     @unittest.skipUnless(shutil.which("yosys"), "yosys not installed")
     def test_yosys_synth_check_on_sample_module(self) -> None:

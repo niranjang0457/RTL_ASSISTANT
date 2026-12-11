@@ -31,7 +31,7 @@ module i2c_slave #(
     reg [2:0] sda_sync_q;
     reg [2:0] state_q;
     reg [3:0] bit_cnt_q;
-    reg [7:0] shift_q;
+    reg [6:0] shift_q;
     reg       rw_q;
 
     wire scl_high  = scl_sync_q[1];
@@ -48,7 +48,7 @@ module i2c_slave #(
             sda_sync_q <= 3'b111;
             state_q    <= ST_IDLE;
             bit_cnt_q  <= 4'd0;
-            shift_q    <= 8'd0;
+            shift_q    <= 7'd0;
             rw_q       <= 1'b0;
             o_sda_out  <= 1'b1;
             o_sda_oe   <= 1'b0;
@@ -74,11 +74,11 @@ module i2c_slave #(
 
                     ST_ADDR: begin
                         if (scl_rise) begin
-                            shift_q <= {shift_q[6:0], sda_sync_q[1]};
+                            shift_q <= {shift_q[5:0], sda_sync_q[1]};
                             if (bit_cnt_q == 4'd7) begin
                                 bit_cnt_q <= 4'd0;
                                 rw_q      <= sda_sync_q[1];
-                                if (shift_q[6:0] == SLAVE_ADDR) begin
+                                if (shift_q == SLAVE_ADDR) begin
                                     state_q <= ST_ADDR_ACK;
                                 end else begin
                                     state_q <= ST_IDLE;
@@ -93,7 +93,7 @@ module i2c_slave #(
                         if (scl_fall) begin
                             if (o_sda_oe) begin
                                 if (rw_q) begin
-                                    shift_q   <= i_tx_data;
+                                    shift_q   <= i_tx_data[6:0];
                                     o_sda_out <= i_tx_data[7];
                                     o_sda_oe  <= 1'b1;
                                     state_q   <= ST_TX_DATA;
@@ -110,10 +110,10 @@ module i2c_slave #(
 
                     ST_RX_DATA: begin
                         if (scl_rise) begin
-                            shift_q <= {shift_q[6:0], sda_sync_q[1]};
+                            shift_q <= {shift_q[5:0], sda_sync_q[1]};
                             if (bit_cnt_q == 4'd7) begin
                                 bit_cnt_q  <= 4'd0;
-                                o_rx_data  <= {shift_q[6:0], sda_sync_q[1]};
+                                o_rx_data  <= {shift_q, sda_sync_q[1]};
                                 o_rx_valid <= 1'b1;
                                 state_q    <= ST_RX_ACK;
                             end else begin
@@ -141,7 +141,7 @@ module i2c_slave #(
                                 state_q  <= ST_IDLE;
                             end else begin
                                 bit_cnt_q <= bit_cnt_q + 4'd1;
-                                shift_q   <= {shift_q[6:0], 1'b0};
+                                shift_q   <= {shift_q[5:0], 1'b0};
                                 o_sda_out <= shift_q[6];
                             end
                         end

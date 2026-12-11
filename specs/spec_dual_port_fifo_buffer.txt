@@ -1,0 +1,9 @@
+Design a synchronous Dual-Port RAM Ring Buffer with Gray-code pointer monitoring in Verilog-2001.
+
+Requirements:
+- Top module name: `dpram_gray_ring_buf`
+- Clock & Reset: `i_clk`, active-low `i_rst_n`
+- Reuse repository IPs where appropriate (`dual_port_ram`, `bin_to_gray`, `gray_to_bin`)
+- Maintain separate 4-bit write and read pointers, convert pointers to Gray code for status export, and recover binary count via `gray_to_bin`
+- Provide a write-enable (`i_wr_en`), write data (`i_wr_data`, 8-bit), read-enable (`i_rd_en`), read data (`o_rd_data`, 8-bit), and Gray-encoded pointer outputs
+- Follow strict Verilog-2001 synthesizable coding rules with no latches or SystemVerilog keywords

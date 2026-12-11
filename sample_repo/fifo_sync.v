@@ -36,6 +36,7 @@ module fifo_sync #(
 
     localparam integer ADDR_WIDTH = clog2_v2k(DEPTH);
     localparam integer CNT_WIDTH  = clog2_v2k(DEPTH + 1);
+    localparam [ADDR_WIDTH-1:0] LAST_ADDR = DEPTH[ADDR_WIDTH-1:0] - {{(ADDR_WIDTH-1){1'b0}}, 1'b1};
 
     reg [DATA_WIDTH-1:0] mem_q [0:DEPTH-1];
     reg [ADDR_WIDTH-1:0] wr_ptr_q;
@@ -59,7 +60,7 @@ module fifo_sync #(
         count_d  = count_q;
 
         if (do_write) begin
-            if (wr_ptr_q == DEPTH - 1) begin
+            if (wr_ptr_q == LAST_ADDR) begin
                 wr_ptr_d = {ADDR_WIDTH{1'b0}};
             end else begin
                 wr_ptr_d = wr_ptr_q + {{(ADDR_WIDTH-1){1'b0}}, 1'b1};
@@ -67,7 +68,7 @@ module fifo_sync #(
         end
 
         if (do_read) begin
-            if (rd_ptr_q == DEPTH - 1) begin
+            if (rd_ptr_q == LAST_ADDR) begin
                 rd_ptr_d = {ADDR_WIDTH{1'b0}};
             end else begin
                 rd_ptr_d = rd_ptr_q + {{(ADDR_WIDTH-1){1'b0}}, 1'b1};

@@ -56,6 +56,7 @@ module i2c_master #(
     reg       done_d;
     reg [7:0] rx_data_d;
 
+    localparam [7:0] QUARTER_DIV_MAX = QUARTER_DIV[7:0] - 8'd1;
     assign o_busy = (state_q != ST_IDLE);
 
     always @(*) begin
@@ -91,7 +92,7 @@ module i2c_master #(
             end
 
             ST_START_1: begin
-                if (div_cnt_q == (QUARTER_DIV - 1)) begin
+                if (div_cnt_q == QUARTER_DIV_MAX) begin
                     div_cnt_d = 8'd0;
                     scl_d     = 1'b0;
                     state_d   = ST_START_2;
@@ -101,7 +102,7 @@ module i2c_master #(
             end
 
             ST_START_2: begin
-                if (div_cnt_q == (QUARTER_DIV - 1)) begin
+                if (div_cnt_q == QUARTER_DIV_MAX) begin
                     div_cnt_d = 8'd0;
                     if (rw_q) begin
                         sda_oe_d  = 1'b1;
@@ -116,7 +117,7 @@ module i2c_master #(
             end
 
             ST_BIT_LOW: begin
-                if (div_cnt_q == (QUARTER_DIV - 1)) begin
+                if (div_cnt_q == QUARTER_DIV_MAX) begin
                     div_cnt_d = 8'd0;
                     scl_d     = 1'b1;
                     state_d   = ST_BIT_HIGH;
@@ -126,7 +127,7 @@ module i2c_master #(
             end
 
             ST_BIT_HIGH: begin
-                if (div_cnt_q == (QUARTER_DIV - 1)) begin
+                if (div_cnt_q == QUARTER_DIV_MAX) begin
                     div_cnt_d = 8'd0;
                     scl_d     = 1'b0;
                     if (!rw_q) begin
@@ -152,7 +153,7 @@ module i2c_master #(
             end
 
             ST_ACK_LOW: begin
-                if (div_cnt_q == (QUARTER_DIV - 1)) begin
+                if (div_cnt_q == QUARTER_DIV_MAX) begin
                     div_cnt_d = 8'd0;
                     scl_d     = 1'b1;
                     state_d   = ST_ACK_HIGH;
@@ -162,7 +163,7 @@ module i2c_master #(
             end
 
             ST_ACK_HIGH: begin
-                if (div_cnt_q == (QUARTER_DIV - 1)) begin
+                if (div_cnt_q == QUARTER_DIV_MAX) begin
                     div_cnt_d = 8'd0;
                     scl_d     = 1'b0;
                     if (rw_q) begin
@@ -184,7 +185,7 @@ module i2c_master #(
             end
 
             ST_STOP: begin
-                if (div_cnt_q == (QUARTER_DIV - 1)) begin
+                if (div_cnt_q == QUARTER_DIV_MAX) begin
                     div_cnt_d = 8'd0;
                     scl_d     = 1'b1;
                     sda_out_d = 1'b1;

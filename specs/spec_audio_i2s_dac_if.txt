@@ -1,0 +1,9 @@
+Design a Stereo I2S Audio DAC Feeder Subsystem in Verilog-2001.
+
+Requirements:
+- Top module name: `audio_i2s_dac_if`
+- Clock & Reset: `i_clk`, active-low `i_rst_n`
+- Reuse repository IPs where appropriate (`fifo_sync`, `clk_divider`, `i2s_tx`)
+- Buffer incoming 16-bit left/right stereo samples in a synchronous FIFO (`fifo_sync`) and stream them to an external DAC via `i2s_tx`
+- Generate `o_bclk`, `o_lrclk`, `o_sdata`, and FIFO status flags (`o_fifo_full`, `o_fifo_empty`)
+- Follow strict Verilog-2001 synthesizable coding rules with a self-checking testbench

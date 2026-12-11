@@ -9,6 +9,7 @@ import config  # noqa: F401
 from indexer import build_index, scan_repo
 from rtl_agent import (
     check_environment,
+    generate_port_instantiation,
     generate_rtl,
     lint_rtl,
     retrieve,
@@ -70,6 +71,8 @@ def _cmd_verify_repo(run_yosys: bool = False, run_verilator: bool = False) -> in
             extra += f" | yosys={yres['status']} (cells={ystats.get('cells', '-')})"
         if run_verilator:
             vres = verilator_lint(mod["code"])
+            if vres["status"] not in {"passed", "skipped"}:
+                failures += 1
             extra += f" | verilator={vres['status']}"
         print(
             f"- {name:<20} | syntax={syn['status']:<7} | sim={sim_status:<7} | lint_notes={len(lints)}{extra}"
@@ -147,6 +150,16 @@ def _cmd_generate(spec_path: Path, use_rag: bool, run_sim: bool, save: bool) -> 
     return 0 if res["syntax_report"]["status"] in {"passed", "skipped"} else 1
 
 
+def _cmd_instantiate(module_name: str) -> int:
+    try:
+        snippet = generate_port_instantiation(module_name)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(snippet)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="RTL-Assistant CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -161,6 +174,9 @@ def main() -> int:
 
     list_p = sub.add_parser("list-ips", help="List all IP modules in sample_repo.")
     list_p.add_argument("--json", action="store_true", help="Output catalog as JSON.")
+
+    inst_p = sub.add_parser("instantiate", help="Print a Verilog-2001 instantiation template for an IP.")
+    inst_p.add_argument("module", help="Module name in sample_repo (e.g., fifo_sync).")
 
     ret_p = sub.add_parser("retrieve", help="Preview RAG/lexical IP retrieval for a specification.")
     ret_p.add_argument("--spec", type=Path, required=True, help="Path to specification .txt file.")
@@ -181,6 +197,8 @@ def main() -> int:
         return _cmd_index(include_tb=args.include_tb)
     if args.command == "list-ips":
         return _cmd_list_ips(as_json=args.json)
+    if args.command == "instantiate":
+        return _cmd_instantiate(module_name=args.module)
     if args.command == "retrieve":
         return _cmd_retrieve(spec_path=args.spec, top_k=args.top_k)
     if args.command == "generate":

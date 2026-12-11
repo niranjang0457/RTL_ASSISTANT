@@ -24,9 +24,10 @@ module spi_slave #(
     reg [1:0] cs_sync_q;
     reg [1:0] mosi_sync_q;
 
-    reg [DATA_WIDTH-1:0] rx_shift_q;
+    reg [DATA_WIDTH-2:0] rx_shift_q;
     reg [DATA_WIDTH-1:0] tx_shift_q;
     reg [3:0]            bit_cnt_q;
+    localparam [3:0]     DATA_BITS_MAX = DATA_WIDTH[3:0] - 4'd1;
 
     wire sclk_rise = (sclk_sync_q == 2'b01);
     wire sclk_fall = (sclk_sync_q == 2'b10);
@@ -38,7 +39,7 @@ module spi_slave #(
             sclk_sync_q <= 2'b00;
             cs_sync_q   <= 2'b11;
             mosi_sync_q <= 2'b00;
-            rx_shift_q  <= {DATA_WIDTH{1'b0}};
+            rx_shift_q  <= {(DATA_WIDTH-1){1'b0}};
             tx_shift_q  <= {DATA_WIDTH{1'b0}};
             bit_cnt_q   <= 4'd0;
             o_miso      <= 1'b0;
@@ -59,8 +60,8 @@ module spi_slave #(
                 o_miso    <= 1'b0;
             end else begin
                 if (sclk_rise) begin
-                    rx_shift_q <= {rx_shift_q[DATA_WIDTH-2:0], mosi_sync_q[1]};
-                    if (bit_cnt_q == (DATA_WIDTH - 1)) begin
+                    rx_shift_q <= {rx_shift_q[DATA_WIDTH-3:0], mosi_sync_q[1]};
+                    if (bit_cnt_q == DATA_BITS_MAX) begin
                         o_rx_data  <= {rx_shift_q[DATA_WIDTH-2:0], mosi_sync_q[1]};
                         o_rx_valid <= 1'b1;
                         bit_cnt_q  <= 4'd0;

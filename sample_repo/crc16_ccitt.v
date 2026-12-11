@@ -23,6 +23,7 @@ module crc16_ccitt #(
     reg [15:0] next_crc;
 
     always @(*) begin
+        next_crc = o_crc;
         if (i_clear) begin
             crc_d = INIT_VAL;
         end else if (i_data_valid) begin

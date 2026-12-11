@@ -1,0 +1,9 @@
+Design a Supervised AXI4-Lite SoC Register Access & Watchdog Bridge in Verilog-2001.
+
+Requirements:
+- Top module name: `soc_axi_lite_bridge`
+- Clock & Reset: `i_clk`, active-low `i_rst_n`
+- Reuse repository IPs where appropriate (`axi_lite_master`, `axi_lite_slave`, `watchdog_timer`)
+- Connect an `axi_lite_master` to an `axi_lite_slave` register bank and supervise transaction completion using `watchdog_timer`
+- Kick the watchdog whenever `o_done` pulses from `axi_lite_master`, and assert `o_bus_timeout_rst` if a bus transaction stalls
+- Follow strict Verilog-2001 synthesizable coding rules

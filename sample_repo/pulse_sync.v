@@ -43,8 +43,10 @@ module pulse_sync (
         .i_clk(i_dst_clk),
         .i_rst_n(i_dst_rst_n),
         .i_sig(dst_toggle_sync),
+        /* verilator lint_off PINCONNECTEMPTY */
         .o_rise_pulse(),
         .o_fall_pulse(),
+        /* verilator lint_on PINCONNECTEMPTY */
         .o_any_pulse(o_dst_pulse)
     );
 

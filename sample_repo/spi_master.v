@@ -46,6 +46,8 @@ module spi_master #(
     reg                  done_d;
     reg [DATA_WIDTH-1:0] rx_data_d;
 
+    localparam [7:0] HALF_DIV_MAX  = HALF_DIV[7:0] - 8'd1;
+    localparam [4:0] DATA_BITS_MAX = DATA_WIDTH[4:0] - 5'd1;
     assign o_busy = (state_q != ST_IDLE);
 
     always @(*) begin
@@ -76,7 +78,7 @@ module spi_master #(
             end
 
             ST_ASSERT: begin
-                if (div_cnt_q == (HALF_DIV - 1)) begin
+                if (div_cnt_q == HALF_DIV_MAX) begin
                     div_cnt_d = 8'd0;
                     state_d   = ST_TRANSFER;
                 end else begin
@@ -85,7 +87,7 @@ module spi_master #(
             end
 
             ST_TRANSFER: begin
-                if (div_cnt_q == (HALF_DIV - 1)) begin
+                if (div_cnt_q == HALF_DIV_MAX) begin
                     div_cnt_d = 8'd0;
                     if (!o_sclk) begin
                         // Rising edge of SCLK: sample MISO
@@ -94,7 +96,7 @@ module spi_master #(
                     end else begin
                         // Falling edge of SCLK: shift out next MOSI bit
                         sclk_d = 1'b0;
-                        if (bit_cnt_q == (DATA_WIDTH - 1)) begin
+                        if (bit_cnt_q == DATA_BITS_MAX) begin
                             state_d = ST_FINISH;
                         end else begin
                             bit_cnt_d  = bit_cnt_q + 5'd1;

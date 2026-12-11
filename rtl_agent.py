@@ -371,6 +371,39 @@ def extract_rtl_summary(rtl: str) -> dict[str, Any]:
     }
 
 
+def generate_port_instantiation(module_name: str, rtl: str | None = None) -> str:
+    """Generate a Verilog-2001 named-port instantiation template for a repository IP."""
+    source = rtl
+    if source is None:
+        for mod in scan_repo():
+            if mod["module"] == module_name:
+                source = mod["code"]
+                break
+    if not source:
+        raise ValueError(f"Module '{module_name}' not found in {config.REPO_DIR}")
+
+    summary = extract_rtl_summary(source)
+    mod_id = summary["top_module"] or module_name
+    params = summary["parameters"]
+    ports = summary["ports"]
+
+    lines: list[str] = []
+    if params:
+        lines.append(f"{mod_id} #(")
+        for idx, p in enumerate(params):
+            comma = "," if idx < len(params) - 1 else ""
+            lines.append(f"    .{p}({p}){comma}")
+        lines.append(f") u_{mod_id} (")
+    else:
+        lines.append(f"{mod_id} u_{mod_id} (")
+
+    for idx, port in enumerate(ports):
+        comma = "," if idx < len(ports) - 1 else ""
+        lines.append(f"    .{port}({port}){comma}")
+    lines.append(");")
+    return "\n".join(lines)
+
+
 def verilator_lint(rtl: str) -> dict[str, Any]:
     """Run `verilator --lint-only -Wall` on RTL if Verilator is installed."""
     verilator_bin = shutil.which("verilator")

@@ -38,12 +38,12 @@ All demonstration files in this repository (`sample_repo/` and `specs/`) are **1
 ```text
 RTL_Assistant/
 ├── app.py                  # Streamlit UI (Workbench + IP Library Explorer)
-├── cli.py                  # Command-line interface (check, list-ips, retrieve, verify-repo, index, generate)
+├── cli.py                  # Command-line interface (check, list-ips, instantiate, retrieve, verify-repo, index, generate)
 ├── rtl_agent.py            # RAG retrieval, LLM drafting, repair loops, lint, Verilator/Yosys/vvp runners
 ├── indexer.py              # Verilog parser & ChromaDB/Ollama local indexer
 ├── config.py               # Telemetry-off flags, local paths, Ollama endpoint & model settings
-├── sample_repo/            # 31 synthetic Verilog-2001 IP modules
-│   └── tb/                 # 31 matching self-checking Verilog-2001 testbenches
+├── sample_repo/            # 40 synthetic Verilog-2001 IP modules
+│   └── tb/                 # 40 matching self-checking Verilog-2001 testbenches
 ├── specs/                  # 15 sample specification files (.txt)
 ├── tests/                  # Unit & full-repo simulation tests (unittest)
 ├── outputs/                # Saved generated RTL, testbenches, and Markdown reports
@@ -52,7 +52,7 @@ RTL_Assistant/
 
 ---
 
-## Synthetic IP Library (`sample_repo/` — 31 Modules)
+## Synthetic IP Library (`sample_repo/` — 40 Modules)
 
 | Category | Modules |
 |---|---|
@@ -85,6 +85,9 @@ Every module in `sample_repo/` has a matching self-checking testbench in `sample
 | `spec_axis_stream_buffer.txt` | AXI4-Stream buffered packet pipeline | `axi_stream_fifo`, `axis_pipeline_stage` |
 | `spec_dsp_sensor_filter.txt` | Debounced ADC moving-average filter & WDT | `debouncer`, `moving_avg_filter`, `watchdog_timer` |
 | `spec_prng_crc_bist.txt` | LFSR PRNG & CRC-16 BIST signature engine | `lfsr_prng`, `crc16_ccitt`, `clk_divider` |
+| `spec_dual_port_fifo_buffer.txt` | Dual-port RAM ring buffer with Gray pointers | `dual_port_ram`, `bin_to_gray`, `gray_to_bin` |
+| `spec_audio_i2s_dac_if.txt` | Stereo I2S audio DAC feeder | `fifo_sync`, `clk_divider`, `i2s_tx` |
+| `spec_soc_axi_lite_bridge.txt` | Supervised AXI4-Lite SoC register bridge | `axi_lite_master`, `axi_lite_slave`, `watchdog_timer` |
 | `spec_no_match.txt` | Standalone PWM generator (No Repo Match) | None |
 
 ---
@@ -135,15 +138,18 @@ streamlit run app.py
 ```
 Open `http://localhost:8501` in your browser:
 - **Spec-to-RTL Workbench:** Load a sample spec (or upload `.txt`/`.pdf`), click **Preview Retrieved IPs** to inspect RAG/lexical matches without calling the LLM, or click **Generate RTL** to compare **With Repo Knowledge (RAG)** side-by-side against **Plain AI (No Repo)** with live EDA checks and `.v`/`_tb.v`/`.vcd`/`.md` downloads.
-- **IP Library Explorer:** Search and filter all 31 sample IPs, run **Verify All Repo IPs (Batch)** across the entire library, or run live **iverilog + vvp + Verilator + Yosys** verification on any individual module.
+- **IP Library Explorer:** Search and filter all 40 sample IPs, generate Verilog-2001 instantiation templates, run **Verify All Repo IPs (Batch)** across the entire library, or run live **iverilog + vvp + Verilator + Yosys** verification on any individual module.
 
 ### Command-Line Interface (`cli.py`)
 ```bash
 # Check Ollama, models, ChromaDB index, and installed EDA tools
 python cli.py check
 
-# List all 31 sample_repo IPs (add --json for machine-readable output)
+# List all 40 sample_repo IPs (add --json for machine-readable output)
 python cli.py list-ips
+
+# Print a ready-to-paste Verilog-2001 instantiation template
+python cli.py instantiate dual_port_ram
 
 # Preview RAG/lexical retrieval for a spec (works even without Ollama)
 python cli.py retrieve --spec specs/spec_prng_crc_bist.txt
@@ -151,7 +157,7 @@ python cli.py retrieve --spec specs/spec_prng_crc_bist.txt
 # Build or rebuild the local ChromaDB vector index
 python cli.py index
 
-# Compile and simulate all 31 sample_repo IPs (with optional Yosys & Verilator)
+# Compile and simulate all 40 sample_repo IPs (with optional Yosys & Verilator)
 python cli.py verify-repo --yosys --verilator
 
 # Generate RTL from a specification (--no-rag for Plain AI, --sim for vvp, --save to outputs/)

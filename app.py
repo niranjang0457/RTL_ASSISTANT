@@ -11,6 +11,7 @@ from indexer import build_index, scan_repo
 from rtl_agent import (
     build_markdown_report,
     check_environment,
+    generate_port_instantiation,
     generate_rtl,
     get_catalog,
     retrieve,
@@ -310,6 +311,12 @@ def main() -> None:
                 st.write(f"**Ports:** `{selected_mod['ports'] or 'none'}`")
                 if selected_mod.get("submodules"):
                     st.write(f"**Submodules:** `{selected_mod['submodules']}`")
+
+                with st.expander("Verilog-2001 Instantiation Template", expanded=False):
+                    st.code(
+                        generate_port_instantiation(selected_name, rtl=selected_mod["code"]),
+                        language="verilog",
+                    )
 
                 if st.button("Run Live Verification (iverilog + vvp + Verilator + Yosys)", key="verify_ip_btn"):
                     rtl_src = selected_mod["code"]
