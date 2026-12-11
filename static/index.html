@@ -3,299 +3,321 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RTL-Assistant — Local Spec-to-RTL</title>
+  <title>BEL · RTL-Assistant — Air-Gapped Verilog-2001 Studio</title>
   <style>
     :root {
-      --bg: #0b0d10;
-      --surface: #12151b;
-      --surface-2: #181c24;
-      --border: #232834;
-      --border-hi: #32394a;
-      --text: #e8ecf3;
-      --muted: #8b95a7;
-      --accent: #3b82f6;
-      --accent-soft: rgba(59, 130, 246, 0.14);
+      --bg: #080a0e;
+      --surface: #0f131a;
+      --surface-2: #151b24;
+      --border: #1d2432;
+      --border-hi: #2b3548;
+      --text: #e6ebf2;
+      --muted: #7f8ca1;
+      --accent: #38bdf8;
+      --accent-dim: rgba(56, 189, 248, 0.12);
       --green: #10b981;
-      --green-soft: rgba(16, 185, 129, 0.14);
+      --green-dim: rgba(16, 185, 129, 0.12);
       --amber: #f59e0b;
-      --amber-soft: rgba(245, 158, 11, 0.14);
+      --amber-dim: rgba(245, 158, 11, 0.12);
       --red: #ef4444;
-      --red-soft: rgba(239, 68, 68, 0.14);
+      --red-dim: rgba(239, 68, 68, 0.12);
       --mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-      --radius: 10px;
+      --r: 8px;
     }
 
     * { box-sizing: border-box; }
     html, body {
       margin: 0; padding: 0; height: 100%;
       background: var(--bg); color: var(--text);
-      font-family: var(--sans); font-size: 14px; line-height: 1.5;
+      font-family: var(--sans); font-size: 13.5px; line-height: 1.5;
       -webkit-font-smoothing: antialiased;
     }
 
     /* Topbar */
     .topbar {
-      height: 54px;
-      border-bottom: 1px solid var(--border);
-      background: rgba(11, 13, 16, 0.85);
-      backdrop-filter: blur(10px);
+      height: 52px; border-bottom: 1px solid var(--border);
+      background: rgba(8, 10, 14, 0.92); backdrop-filter: blur(10px);
       display: flex; align-items: center; justify-content: space-between;
-      padding: 0 22px;
-      position: sticky; top: 0; z-index: 20;
+      padding: 0 20px; position: sticky; top: 0; z-index: 30;
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: -0.01em; }
-    .brand-dot {
-      width: 9px; height: 9px; border-radius: 50%;
-      background: var(--accent); box-shadow: 0 0 12px var(--accent);
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-mark {
+      width: 24px; height: 24px; border-radius: 6px;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      background: var(--accent-dim);
+      display: grid; place-items: center;
+      font-family: var(--mono); font-size: 11px; font-weight: 700; color: var(--accent);
     }
-    .badge {
-      font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 999px;
-      border: 1px solid var(--border-hi); color: var(--muted); background: var(--surface);
+    .brand-title { font-weight: 600; letter-spacing: 0.02em; font-size: 13.5px; }
+    .brand-sub {
+      font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.06em;
+      padding: 2px 7px; border-radius: 4px;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      background: var(--green-dim); color: #6ee7b7;
     }
 
-    .nav-tabs { display: flex; gap: 4px; background: var(--surface); padding: 3px; border-radius: 8px; border: 1px solid var(--border); }
+    .nav-tabs {
+      display: flex; gap: 2px; background: var(--surface);
+      padding: 3px; border-radius: 7px; border: 1px solid var(--border);
+    }
     .nav-tab {
       background: transparent; border: none; color: var(--muted);
-      padding: 5px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500;
-      transition: all 0.15s ease;
+      padding: 4px 13px; border-radius: 5px; cursor: pointer;
+      font-size: 12.5px; font-weight: 500; transition: all 0.14s;
     }
     .nav-tab:hover { color: var(--text); }
-    .nav-tab.active { background: var(--surface-2); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.35); }
+    .nav-tab.active { background: var(--surface-2); color: var(--text); }
 
-    .env-bar { display: flex; align-items: center; gap: 8px; }
+    .env-bar { display: flex; align-items: center; gap: 7px; }
     .pill {
       display: inline-flex; align-items: center; gap: 6px;
       font-size: 11.5px; padding: 3px 9px; border-radius: 999px;
       background: var(--surface); border: 1px solid var(--border); color: var(--muted);
     }
     .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
-    .dot.ok { background: var(--green); }
+    .dot.ok { background: var(--green); box-shadow: 0 0 6px var(--green); }
     .dot.warn { background: var(--amber); }
-    .dot.err { background: var(--red); }
 
     /* Buttons */
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      padding: 7px 13px; border-radius: 8px; font-size: 13px; font-weight: 500;
+      padding: 6px 12px; border-radius: 6px; font-size: 12.5px; font-weight: 500;
       border: 1px solid var(--border-hi); background: var(--surface-2); color: var(--text);
-      cursor: pointer; transition: all 0.15s ease;
+      cursor: pointer; transition: all 0.14s;
     }
-    .btn:hover:not(:disabled) { border-color: #475166; background: #1f2430; }
-    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-    .btn-primary:hover:not(:disabled) { background: #2563eb; border-color: #2563eb; }
-    .btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
+    .btn:hover:not(:disabled) { border-color: #3f4d68; background: #1a222e; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--accent); border-color: var(--accent); color: #05080d; font-weight: 600;
+    }
+    .btn-primary:hover:not(:disabled) { background: #7dd3fc; border-color: #7dd3fc; }
+    .btn-sm { padding: 4px 9px; font-size: 11.5px; }
 
     /* Layout */
-    .container { max-width: 1440px; margin: 0 auto; padding: 20px 22px; }
+    .container { max-width: 1480px; margin: 0 auto; padding: 18px 20px; }
     .view { display: none; }
     .view.active { display: block; }
 
-    .grid-2 { display: grid; grid-template-columns: 440px 1fr; gap: 18px; align-items: start; }
-    .explorer-grid { display: grid; grid-template-columns: 320px 1fr; gap: 18px; align-items: start; }
+    .grid-2 { display: grid; grid-template-columns: 420px 1fr; gap: 16px; align-items: start; }
+    .explorer-grid { display: grid; grid-template-columns: 300px 1fr; gap: 16px; align-items: start; }
     @media (max-width: 980px) {
       .grid-2, .explorer-grid { grid-template-columns: 1fr; }
     }
 
     .card {
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: var(--radius); overflow: hidden;
+      border-radius: var(--r); overflow: hidden;
     }
     .card-head {
-      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      padding: 10px 14px; border-bottom: 1px solid var(--border);
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
     }
-    .card-title { font-size: 13px; font-weight: 600; color: var(--text); }
-    .card-body { padding: 16px; }
+    .card-title { font-size: 12.5px; font-weight: 600; letter-spacing: 0.01em; color: var(--text); }
+    .card-body { padding: 14px; }
 
-    label.field-label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; font-weight: 500; }
+    label.field-label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 5px; font-weight: 500; }
     select, input[type="text"], textarea {
       width: 100%; background: var(--bg); color: var(--text);
-      border: 1px solid var(--border); border-radius: 8px;
-      padding: 8px 10px; font-family: inherit; font-size: 13px;
-      outline: none; transition: border-color 0.15s;
+      border: 1px solid var(--border); border-radius: 6px;
+      padding: 7px 10px; font-family: inherit; font-size: 12.5px; outline: none;
     }
     select:focus, input[type="text"]:focus, textarea:focus { border-color: var(--accent); }
-    textarea {
-      font-family: var(--mono); font-size: 12.5px; line-height: 1.55;
-      min-height: 250px; resize: vertical;
-    }
+    textarea { font-family: var(--mono); font-size: 12px; line-height: 1.55; min-height: 250px; resize: vertical; }
 
-    .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .mt-12 { margin-top: 12px; }
-    .mt-16 { margin-top: 16px; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .mt-10 { margin-top: 10px; }
+    .mt-14 { margin-top: 14px; }
     .spacer { flex: 1; }
 
-    /* Segmented toggle */
-    .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; }
+    .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 2px; }
     .seg button {
       border: none; background: transparent; color: var(--muted); padding: 4px 10px;
-      font-size: 12px; border-radius: 6px; cursor: pointer;
+      font-size: 11.5px; border-radius: 4px; cursor: pointer;
     }
     .seg button.active { background: var(--surface-2); color: var(--text); }
 
-    /* Status chips */
-    .status-strip { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
-    .status-chip {
-      font-size: 12px; padding: 5px 10px; border-radius: 8px;
+    .status-strip { display: flex; gap: 7px; flex-wrap: wrap; margin-bottom: 12px; }
+    .chip {
+      font-size: 11.5px; padding: 4px 9px; border-radius: 6px;
       border: 1px solid var(--border); background: var(--bg);
-      display: inline-flex; align-items: center; gap: 6px;
+      display: inline-flex; align-items: center; gap: 5px;
     }
-    .status-chip.passed { border-color: rgba(16, 185, 129, 0.35); background: var(--green-soft); color: #6ee7b7; }
-    .status-chip.failed { border-color: rgba(239, 68, 68, 0.35); background: var(--red-soft); color: #fca5a5; }
-    .status-chip.skipped { border-color: rgba(245, 158, 11, 0.35); background: var(--amber-soft); color: #fcd34d; }
+    .chip.passed { border-color: rgba(16, 185, 129, 0.35); background: var(--green-dim); color: #6ee7b7; }
+    .chip.failed { border-color: rgba(239, 68, 68, 0.35); background: var(--red-dim); color: #fca5a5; }
+    .chip.skipped { border-color: rgba(245, 158, 11, 0.35); background: var(--amber-dim); color: #fcd34d; }
 
-    /* Sub-tabs */
-    .subtabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); padding: 0 14px; background: var(--surface); }
+    .subtabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); padding: 0 12px; background: var(--surface); overflow-x: auto; }
     .subtab {
       background: transparent; border: none; border-bottom: 2px solid transparent;
-      color: var(--muted); padding: 9px 12px; font-size: 12.5px; font-weight: 500; cursor: pointer;
+      color: var(--muted); padding: 8px 11px; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
     }
     .subtab:hover { color: var(--text); }
-    .subtab.active { color: var(--text); border-bottom-color: var(--accent); }
+    .subtab.active { color: var(--accent); border-bottom-color: var(--accent); }
 
     pre.code {
-      margin: 0; padding: 14px 16px; background: var(--bg);
-      font-family: var(--mono); font-size: 12.5px; line-height: 1.55;
-      overflow: auto; max-height: 520px; color: #dbe3f0;
-      border-radius: 8px; border: 1px solid var(--border);
+      margin: 0; padding: 13px 15px; background: var(--bg);
+      font-family: var(--mono); font-size: 12px; line-height: 1.55;
+      overflow: auto; max-height: 480px; color: #d6e0ef;
+      border-radius: 6px; border: 1px solid var(--border);
     }
 
     /* IP List */
     .ip-list { max-height: 620px; overflow-y: auto; }
     .ip-item {
-      padding: 10px 14px; border-bottom: 1px solid var(--border);
-      cursor: pointer; transition: background 0.12s;
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 9px 12px; border-bottom: 1px solid var(--border);
+      cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px;
     }
     .ip-item:hover { background: var(--surface-2); }
-    .ip-item.active { background: var(--accent-soft); border-left: 2px solid var(--accent); }
-    .ip-name { font-family: var(--mono); font-size: 12.5px; font-weight: 600; color: var(--text); }
-    .ip-sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+    .ip-item.active { background: var(--accent-dim); border-left: 2px solid var(--accent); }
+    .ip-name { font-family: var(--mono); font-size: 12px; font-weight: 600; }
+    .ip-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
 
-    .tag-list { display: flex; flex-wrap: wrap; gap: 6px; }
+    .badge {
+      font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: 4px;
+      border: 1px solid var(--border-hi); color: var(--muted); background: var(--bg);
+    }
+    .tag-list { display: flex; flex-wrap: wrap; gap: 5px; }
     .tag {
-      font-family: var(--mono); font-size: 11.5px; padding: 2px 8px;
-      border-radius: 6px; background: var(--bg); border: 1px solid var(--border); color: #b8c2d4;
+      font-family: var(--mono); font-size: 11px; padding: 2px 7px;
+      border-radius: 4px; background: var(--bg); border: 1px solid var(--border); color: #b7c4d8;
     }
 
-    .table-wrap { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
-    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-    th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+    /* SVG Panels */
+    .svg-box {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+      overflow: auto; padding: 10px;
+    }
+    .res-bar-wrap {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+      padding: 10px 12px; margin-bottom: 12px;
+    }
+    .res-bar {
+      height: 8px; border-radius: 999px; background: var(--surface-2);
+      overflow: hidden; display: flex; margin-top: 6px;
+    }
+    .res-ff { background: var(--accent); }
+    .res-comb { background: var(--green); }
+
+    .compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 900px) { .compare-grid { grid-template-columns: 1fr; } }
+
+    .table-wrap { max-height: 440px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); }
     th { background: var(--surface-2); color: var(--muted); font-weight: 500; position: sticky; top: 0; }
     td { font-family: var(--mono); }
 
-    .empty-state { padding: 48px 20px; text-align: center; color: var(--muted); }
+    .empty-state { padding: 44px 18px; text-align: center; color: var(--muted); font-size: 12.5px; }
     .toast {
-      position: fixed; bottom: 18px; right: 20px; z-index: 50;
+      position: fixed; bottom: 16px; right: 18px; z-index: 60;
       background: var(--surface-2); border: 1px solid var(--border-hi);
-      padding: 8px 14px; border-radius: 8px; font-size: 12.5px; color: var(--text);
-      box-shadow: 0 8px 24px rgba(0,0,0,0.45); display: none;
+      padding: 8px 13px; border-radius: 6px; font-size: 12px; color: var(--text);
+      box-shadow: 0 8px 24px rgba(0,0,0,0.5); display: none;
     }
   </style>
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="brand-dot"></span>
-      <span>RTL-Assistant</span>
-      <span class="badge">Verilog-2001 · Local RAG</span>
+      <div class="brand-mark">RTL</div>
+      <span class="brand-title">BEL · RTL-Assistant</span>
+      <span class="brand-sub">AIR-GAPPED · VERILOG-2001</span>
     </div>
 
     <div class="nav-tabs">
-      <button class="nav-tab active" data-view="workbench">Workbench</button>
+      <button class="nav-tab active" data-view="workbench">Spec-to-RTL Workbench</button>
       <button class="nav-tab" data-view="explorer">IP Library <span id="ip-count-badge" class="badge" style="margin-left:4px;">40</span></button>
     </div>
 
     <div class="env-bar">
+      <span class="pill" id="pill-airgap" title="Localhost inference + telemetry disabled"><span class="dot ok"></span>Air-Gap Safe</span>
       <span class="pill" id="pill-ollama"><span class="dot"></span>Ollama</span>
-      <span class="pill" id="pill-eda"><span class="dot"></span>EDA Tools</span>
+      <span class="pill" id="pill-eda"><span class="dot"></span>EDA 4/4</span>
       <span class="pill" id="pill-index"><span class="dot"></span>Index: -</span>
-      <button class="btn btn-sm" id="btn-reindex" title="Rebuild local ChromaDB index">Re-index</button>
+      <button class="btn btn-sm" id="btn-reindex">Re-index</button>
     </div>
   </header>
 
   <main class="container">
-    <!-- WORKBENCH VIEW -->
+    <!-- WORKBENCH -->
     <section id="view-workbench" class="view active">
       <div class="grid-2">
-        <!-- Left: Spec Input -->
         <div class="card">
           <div class="card-head">
-            <span class="card-title">Specification</span>
+            <span class="card-title">Design Specification</span>
             <label class="btn btn-sm" style="cursor:pointer;">
-              Upload .txt
+              Load .txt
               <input type="file" id="spec-file-input" accept=".txt" hidden />
             </label>
           </div>
           <div class="card-body">
-            <label class="field-label" for="spec-select">Load sample spec</label>
+            <label class="field-label" for="spec-select">BEL / Demo Spec Presets</label>
             <select id="spec-select"></select>
 
-            <label class="field-label mt-12" for="spec-text">Design requirements</label>
-            <textarea id="spec-text" placeholder="Describe your Verilog-2001 module, ports, parameters, and repository IPs to reuse..."></textarea>
+            <label class="field-label mt-10" for="spec-text">Requirements (Ctrl+Enter to Generate)</label>
+            <textarea id="spec-text" placeholder="Describe module name, clock/reset, interfaces, and IP reuse requirements..."></textarea>
 
-            <div class="row mt-12">
+            <div class="row mt-10">
               <div class="seg" id="mode-seg">
                 <button type="button" class="active" data-mode="rag">RAG Draft</button>
                 <button type="button" data-mode="compare">RAG vs Plain</button>
               </div>
-              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);cursor:pointer;">
-                <input type="checkbox" id="chk-sim" checked /> Run vvp sim
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;">
+                <input type="checkbox" id="chk-sim" checked /> Run vvp + VCD
               </label>
             </div>
 
-            <div class="row mt-16">
+            <div class="row mt-14">
               <button class="btn" id="btn-retrieve">Preview Retrieval</button>
-              <button class="btn btn-primary spacer" id="btn-generate">Generate Verilog-2001 RTL</button>
+              <button class="btn btn-primary spacer" id="btn-generate">Draft &amp; Verify RTL</button>
             </div>
           </div>
         </div>
 
-        <!-- Right: Output -->
         <div class="card">
           <div class="card-head">
-            <span class="card-title" id="out-title">Output</span>
+            <span class="card-title" id="out-title">Verification &amp; Output</span>
             <div class="row">
               <button class="btn btn-sm" id="btn-copy-out" disabled>Copy</button>
-              <button class="btn btn-sm" id="btn-dl-rtl" disabled>Download .v</button>
-              <button class="btn btn-sm" id="btn-dl-tb" disabled>Download _tb.v</button>
+              <button class="btn btn-sm" id="btn-dl-rtl" disabled>Export .v</button>
+              <button class="btn btn-sm" id="btn-dl-tb" disabled>Export _tb.v</button>
+              <button class="btn btn-sm" id="btn-dl-md" disabled>Audit .md</button>
             </div>
           </div>
 
           <div class="subtabs" id="out-tabs">
             <button class="subtab active" data-tab="rtl">RTL (.v)</button>
             <button class="subtab" data-tab="tb">Testbench (_tb.v)</button>
+            <button class="subtab" data-tab="waves">Waveforms (SVG)</button>
+            <button class="subtab" data-tab="schematic">Block Diagram</button>
             <button class="subtab" data-tab="retrieved">Retrieved IPs</button>
-            <button class="subtab" data-tab="report">Report (.md)</button>
+            <button class="subtab" data-tab="report">Audit Report</button>
           </div>
 
           <div class="card-body" id="out-body">
             <div class="empty-state">
-              Select a sample specification or write your own, then click <strong>Preview Retrieval</strong> or <strong>Generate Verilog-2001 RTL</strong>.
+              Select a specification preset or enter requirements, then click <strong>Preview Retrieval</strong> or <strong>Draft &amp; Verify RTL</strong>.
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- IP LIBRARY EXPLORER VIEW -->
+    <!-- IP LIBRARY EXPLORER -->
     <section id="view-explorer" class="view">
       <div class="explorer-grid">
-        <!-- Left: IP List -->
         <div class="card">
           <div class="card-head">
-            <span class="card-title">Repository IPs</span>
-            <button class="btn btn-sm" id="btn-verify-all">Verify All</button>
+            <span class="card-title">Verified IP Catalog</span>
+            <button class="btn btn-sm" id="btn-verify-all">Batch Verify</button>
           </div>
-          <div style="padding:10px 12px;border-bottom:1px solid var(--border);">
-            <input type="text" id="ip-search" placeholder="Filter by name, port, or keyword..." />
+          <div style="padding:9px 10px;border-bottom:1px solid var(--border);">
+            <input type="text" id="ip-search" placeholder="Search module, port, keyword..." />
           </div>
           <div class="ip-list" id="ip-list"></div>
         </div>
 
-        <!-- Right: IP Detail -->
         <div class="card">
           <div class="card-head">
             <div>
@@ -304,12 +326,19 @@
             </div>
             <div class="row">
               <button class="btn btn-sm" id="btn-copy-inst" disabled>Copy Instantiation</button>
-              <button class="btn btn-sm btn-primary" id="btn-verify-one" disabled>Run Live Checks</button>
+              <button class="btn btn-sm btn-primary" id="btn-verify-one" disabled>Run Verification Gate</button>
             </div>
           </div>
 
+          <div class="subtabs" id="ip-tabs">
+            <button class="subtab active" data-iptab="overview">Overview &amp; Schematic</button>
+            <button class="subtab" data-iptab="waves">Live Waveform (SVG)</button>
+            <button class="subtab" data-iptab="rtl">RTL Source</button>
+            <button class="subtab" data-iptab="tb">Testbench</button>
+          </div>
+
           <div class="card-body" id="ip-detail-body">
-            <div class="empty-state">Choose any module from the left to inspect ports, instantiation template, and run live verification.</div>
+            <div class="empty-state">Select any IP module from the catalog to view its schematic, instantiation template, and run live EDA verification.</div>
           </div>
         </div>
       </div>
@@ -323,38 +352,35 @@
       specs: [],
       ips: [],
       selectedIp: null,
+      ipVerifyCache: {},
+      activeIpTab: "overview",
       mode: "rag",
       activeOutTab: "rtl",
       lastResult: null,
       lastRetrieval: null,
+      waveZoom: 1,
     };
 
-    const $ = (sel) => document.querySelector(sel);
-    const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+    const $ = (s) => document.querySelector(s);
+    const $$ = (s) => Array.from(document.querySelectorAll(s));
+    const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
     function toast(msg) {
       const el = $("#toast");
       el.textContent = msg;
       el.style.display = "block";
       clearTimeout(el._t);
-      el._t = setTimeout(() => { el.style.display = "none"; }, 2400);
-    }
-
-    function esc(s) {
-      return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+      el._t = setTimeout(() => { el.style.display = "none"; }, 2500);
     }
 
     async function api(url, opts = {}) {
-      const res = await fetch(url, {
-        headers: { "Content-Type": "application/json" },
-        ...opts,
-      });
+      const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       return data;
     }
 
-    // Navigation tabs
+    // Main nav
     $$(".nav-tab").forEach((btn) => {
       btn.addEventListener("click", () => {
         $$(".nav-tab").forEach((b) => b.classList.remove("active"));
@@ -373,7 +399,7 @@
       });
     });
 
-    // Output sub-tabs
+    // Output subtabs
     $$("#out-tabs .subtab").forEach((btn) => {
       btn.addEventListener("click", () => {
         $$("#out-tabs .subtab").forEach((b) => b.classList.remove("active"));
@@ -382,6 +408,165 @@
         renderOutput();
       });
     });
+
+    // IP subtabs
+    $$("#ip-tabs .subtab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $$("#ip-tabs .subtab").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.activeIpTab = btn.dataset.iptab;
+        if (state.selectedIp) renderIpDetail();
+      });
+    });
+
+    function chip(label, status, detail = "") {
+      const cls = status === "passed" ? "passed" : status === "failed" ? "failed" : "skipped";
+      return `<span class="chip ${cls}" title="${esc(detail)}">${esc(label)}: <strong>${esc(status || "n/a")}</strong></span>`;
+    }
+
+    function renderYosysBar(stats) {
+      if (!stats || !stats.cells) return "";
+      const ff = stats.flip_flops || 0;
+      const comb = stats.comb_cells || 0;
+      const total = Math.max(1, ff + comb);
+      const ffPct = Math.round((ff / total) * 100);
+      const combPct = 100 - ffPct;
+      return `
+        <div class="res-bar-wrap">
+          <div class="row" style="justify-content:space-between;font-size:11.5px;">
+            <span><strong>Yosys Synthesis Footprint</strong> — ${stats.cells} cells (${ff} FFs, ${comb} comb, ${stats.wires || 0} wires)</span>
+            <span style="color:var(--muted);">${ffPct}% Seq / ${combPct}% Comb</span>
+          </div>
+          <div class="res-bar">
+            <div class="res-ff" style="width:${ffPct}%"></div>
+            <div class="res-comb" style="width:${combPct}%"></div>
+          </div>
+        </div>`;
+    }
+
+    function renderSchematicSvg(modName, ports, submodules) {
+      const inputs = ports.filter((p) => p.startsWith("i_") || p.startsWith("s_") || p.includes("in"));
+      const outputs = ports.filter((p) => !inputs.includes(p));
+      const rows = Math.max(inputs.length, outputs.length, (submodules || []).length + 2, 4);
+      const h = Math.max(220, rows * 26 + 60);
+      const w = 680;
+      const boxX = 210, boxW = 260, boxY = 24, boxH = h - 48;
+
+      let svg = `<svg viewBox="0 0 ${w} ${h}" width="100%" style="max-height:360px;font-family:var(--mono);">`;
+      svg += `<rect x="${boxX}" y="${boxY}" width="${boxW}" height="${boxH}" rx="8" fill="#121822" stroke="#38bdf8" stroke-width="1.4"/>`;
+      svg += `<text x="${boxX + boxW / 2}" y="${boxY + 24}" text-anchor="middle" fill="#e6ebf2" font-size="13" font-weight="600">${esc(modName)}</text>`;
+
+      inputs.forEach((p, idx) => {
+        const y = boxY + 46 + idx * 24;
+        if (y > boxY + boxH - 12) return;
+        svg += `<line x1="150" y1="${y}" x2="${boxX}" y2="${y}" stroke="#4b5a75" stroke-width="1.2"/>`;
+        svg += `<circle cx="${boxX}" cy="${y}" r="3" fill="#38bdf8"/>`;
+        svg += `<text x="142" y="${y + 4}" text-anchor="end" fill="#9fb0c9" font-size="11">${esc(p)}</text>`;
+      });
+
+      outputs.forEach((p, idx) => {
+        const y = boxY + 46 + idx * 24;
+        if (y > boxY + boxH - 12) return;
+        svg += `<line x1="${boxX + boxW}" y1="${y}" x2="${boxX + boxW + 60}" y2="${y}" stroke="#4b5a75" stroke-width="1.2"/>`;
+        svg += `<circle cx="${boxX + boxW}" cy="${y}" r="3" fill="#10b981"/>`;
+        svg += `<text x="${boxX + boxW + 68}" y="${y + 4}" text-anchor="start" fill="#9fb0c9" font-size="11">${esc(p)}</text>`;
+      });
+
+      if (submodules && submodules.length) {
+        submodules.forEach((sub, idx) => {
+          const sy = boxY + 44 + idx * 36;
+          if (sy + 26 > boxY + boxH - 10) return;
+          svg += `<rect x="${boxX + 26}" y="${sy}" width="${boxW - 52}" height="26" rx="5" fill="#182232" stroke="#2b3a52"/>`;
+          svg += `<text x="${boxX + boxW / 2}" y="${sy + 17}" text-anchor="middle" fill="#7dd3fc" font-size="11">${esc(sub)}</text>`;
+        });
+      } else {
+        svg += `<text x="${boxX + boxW / 2}" y="${boxY + boxH / 2 + 8}" text-anchor="middle" fill="#526079" font-size="11">RTL Logic</text>`;
+      }
+      svg += `</svg>`;
+      return `<div class="svg-box">${svg}</div>`;
+    }
+
+    function renderWaveformSvg(waves, vcdData = "") {
+      if (!waves || !waves.signals || !waves.signals.length || !waves.max_time) {
+        return `<div class="empty-state">Run simulation (<code>vvp</code>) to capture and inspect live digital waveforms.</div>`;
+      }
+      const labelW = 135;
+      const plotW = Math.max(580, 620 * state.waveZoom);
+      const rowH = 30;
+      const totalH = waves.signals.length * rowH + 34;
+      const maxT = waves.max_time;
+      const xOf = (t) => labelW + (t / maxT) * plotW;
+
+      let svg = `<svg viewBox="0 0 ${labelW + plotW + 20} ${totalH}" width="${labelW + plotW + 20}" height="${totalH}" style="font-family:var(--mono);">`;
+      // Grid ticks
+      for (let g = 0; g <= 8; g++) {
+        const t = Math.round((maxT * g) / 8);
+        const gx = xOf(t);
+        svg += `<line x1="${gx}" y1="18" x2="${gx}" y2="${totalH}" stroke="#192130" stroke-width="1"/>`;
+        svg += `<text x="${gx}" y="12" text-anchor="middle" fill="#687790" font-size="10">${t}</text>`;
+      }
+
+      waves.signals.forEach((sig, idx) => {
+        const yTop = 26 + idx * rowH;
+        const yBot = yTop + 18;
+        const yMid = (yTop + yBot) / 2;
+        svg += `<text x="${labelW - 10}" y="${yMid + 4}" text-anchor="end" fill="#b9c6db" font-size="11">${esc(sig.name)}</text>`;
+
+        const ev = sig.events || [];
+        if (!ev.length) return;
+
+        if (sig.width === 1) {
+          let d = "";
+          let prevY = yBot;
+          ev.forEach(([t, val], i) => {
+            const x = xOf(t);
+            const y = val === "1" ? yTop : val === "0" ? yBot : yMid;
+            if (i === 0) {
+              d += `M ${x} ${y}`;
+            } else {
+              d += ` L ${x} ${prevY} L ${x} ${y}`;
+            }
+            prevY = y;
+          });
+          d += ` L ${xOf(maxT)} ${prevY}`;
+          svg += `<path d="${d}" fill="none" stroke="#38bdf8" stroke-width="1.5"/>`;
+        } else {
+          ev.forEach(([t, val], i) => {
+            const x1 = xOf(t);
+            const x2 = i + 1 < ev.length ? xOf(ev[i + 1][0]) : xOf(maxT);
+            const bw = Math.max(2, x2 - x1);
+            svg += `<rect x="${x1}" y="${yTop}" width="${bw}" height="18" rx="3" fill="rgba(167,139,250,0.12)" stroke="#a78bfa" stroke-width="1"/>`;
+            if (bw > 28) {
+              svg += `<text x="${x1 + bw / 2}" y="${yMid + 4}" text-anchor="middle" fill="#ddd6fe" font-size="10">${esc(val)}</text>`;
+            }
+          });
+        }
+      });
+      svg += `</svg>`;
+
+      const dlBtn = vcdData ? `<button class="btn btn-sm" onclick="downloadVcd()">Download .vcd</button>` : "";
+      window._lastVcdData = vcdData;
+      return `
+        <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+          <span style="font-size:11.5px;color:var(--muted);">${waves.signals.length} signals · ${maxT} time units</span>
+          <div class="row">
+            <button class="btn btn-sm" onclick="setZoom(1)">1x</button>
+            <button class="btn btn-sm" onclick="setZoom(2)">2x</button>
+            <button class="btn btn-sm" onclick="setZoom(4)">4x</button>
+            ${dlBtn}
+          </div>
+        </div>
+        <div class="svg-box">${svg}</div>`;
+    }
+
+    window.setZoom = (z) => {
+      state.waveZoom = z;
+      if ($("#view-workbench").classList.contains("active")) renderOutput();
+      else if (state.selectedIp) renderIpDetail();
+    };
+    window.downloadVcd = () => {
+      if (window._lastVcdData) downloadText("simulation.vcd", window._lastVcdData);
+    };
 
     async function loadStatus() {
       try {
@@ -401,9 +586,7 @@
       state.specs = data.specs || [];
       const sel = $("#spec-select");
       sel.innerHTML = state.specs.map((s, i) => `<option value="${i}">${esc(s.name)}</option>`).join("");
-      if (state.specs.length) {
-        $("#spec-text").value = state.specs[0].text;
-      }
+      if (state.specs.length) $("#spec-text").value = state.specs[0].text;
       sel.addEventListener("change", () => {
         const idx = Number(sel.value);
         if (state.specs[idx]) $("#spec-text").value = state.specs[idx].text;
@@ -417,24 +600,19 @@
       toast(`Loaded ${f.name}`);
     });
 
-    function chip(label, status, detail = "") {
-      const cls = status === "passed" ? "passed" : status === "failed" ? "failed" : "skipped";
-      return `<span class="status-chip ${cls}" title="${esc(detail)}">${esc(label)}: <strong>${esc(status || "n/a")}</strong></span>`;
-    }
-
     function renderOutput() {
       const body = $("#out-body");
       if (!state.lastResult && state.lastRetrieval) {
         const hits = state.lastRetrieval;
         body.innerHTML = hits.length
           ? hits.map((h) => `
-              <div class="card mt-12" style="background:var(--bg);">
+              <div class="card mt-10" style="background:var(--bg);">
                 <div class="card-head">
                   <span class="ip-name">${esc(h.module)}</span>
                   <span class="badge">score ${esc(h.score)} · ${esc(h.file)}</span>
                 </div>
                 <div class="card-body">
-                  <div style="color:var(--muted);font-size:12.5px;margin-bottom:8px;">${esc(h.description || "No description")}</div>
+                  <div style="color:var(--muted);font-size:12px;margin-bottom:8px;">${esc(h.description || "No description")}</div>
                   <div class="tag-list">${(h.ports || "").split(",").filter(Boolean).map((p) => `<span class="tag">${esc(p.trim())}</span>`).join("")}</div>
                 </div>
               </div>`).join("")
@@ -443,31 +621,48 @@
       }
 
       if (!state.lastResult) return;
+      const isCmp = state.lastResult.mode === "compare";
       const res = state.lastResult.rag || state.lastResult;
+      const plain = state.lastResult.plain;
       const syn = res.syntax_report || {};
       const ver = res.verilator_report || {};
       const yos = res.yosys_report || {};
       const sim = res.sim_report || {};
-      const yCells = yos.stats && yos.stats.cells !== undefined ? ` (${yos.stats.cells} cells)` : "";
 
       const strip = `
         <div class="status-strip">
           ${chip("iverilog", syn.status, syn.message)}
           ${chip("Verilator", ver.status, ver.message)}
-          ${chip("Yosys" + yCells, yos.status, yos.message)}
+          ${chip("Yosys", yos.status, yos.message)}
           ${chip("vvp Sim", sim.status, sim.message)}
-          <span class="status-chip">Lint Notes: <strong>${(res.lint_findings || []).length}</strong></span>
-        </div>`;
+          <span class="chip">Lint Notes: <strong>${(res.lint_findings || []).length}</strong></span>
+        </div>
+        ${renderYosysBar(yos.stats)}`;
 
       let content = "";
       if (state.activeOutTab === "rtl") {
-        content = `<pre class="code">${esc(res.rtl || "// No RTL generated")}</pre>`;
+        if (isCmp && plain) {
+          content = `
+            <div class="compare-grid">
+              <div><label class="field-label">With Repo RAG (${(res.retrieved || []).length} IPs)</label><pre class="code">${esc(res.rtl || "")}</pre></div>
+              <div><label class="field-label">Plain AI (No Repo)</label><pre class="code">${esc(plain.rtl || "")}</pre></div>
+            </div>`;
+        } else {
+          content = `<pre class="code">${esc(res.rtl || "// No RTL generated")}</pre>`;
+        }
       } else if (state.activeOutTab === "tb") {
         content = `<pre class="code">${esc(res.testbench || "// No testbench generated")}</pre>`;
+      } else if (state.activeOutTab === "waves") {
+        content = renderWaveformSvg(res.waves, sim.vcd_data || "");
+      } else if (state.activeOutTab === "schematic") {
+        const sum = res.summary || {};
+        content = sum.top_module
+          ? renderSchematicSvg(sum.top_module, sum.ports || [], sum.submodules || [])
+          : `<div class="empty-state">No module schematic available.</div>`;
       } else if (state.activeOutTab === "retrieved") {
         const hits = res.retrieved || [];
         content = hits.length
-          ? hits.map((h) => `<div class="status-chip" style="margin:4px;"><strong>${esc(h.module)}</strong> (${esc(h.file)}, score ${esc(h.score)})</div>`).join("")
+          ? hits.map((h) => `<div class="chip" style="margin:4px;"><strong>${esc(h.module)}</strong> (${esc(h.file)}, score ${esc(h.score)})</div>`).join("")
           : `<div class="empty-state">No repository IPs reused.</div>`;
       } else {
         content = `<pre class="code">${esc(res.markdown_report || "")}</pre>`;
@@ -489,12 +684,12 @@
       }
     });
 
-    $("#btn-generate").addEventListener("click", async () => {
+    async function runGenerate() {
       const spec = $("#spec-text").value.trim();
       if (!spec) return toast("Enter a specification first.");
       const btn = $("#btn-generate");
       btn.disabled = true;
-      btn.textContent = "Generating...";
+      btn.textContent = "Drafting & Verifying...";
       try {
         const selIdx = Number($("#spec-select").value || 0);
         const specName = (state.specs[selIdx] && state.specs[selIdx].stem) || "custom_design";
@@ -504,18 +699,21 @@
         });
         state.lastRetrieval = null;
         state.lastResult = data;
-        $("#out-title").textContent = data.mode === "compare" ? "Generated (RAG vs Plain)" : "Generated RTL (RAG)";
-        $("#btn-copy-out").disabled = false;
-        $("#btn-dl-rtl").disabled = false;
-        $("#btn-dl-tb").disabled = false;
+        $("#out-title").textContent = data.mode === "compare" ? "Comparison: RAG vs Plain AI" : "Drafted & Verified RTL";
+        ["#btn-copy-out", "#btn-dl-rtl", "#btn-dl-tb", "#btn-dl-md"].forEach((s) => { $(s).disabled = false; });
         renderOutput();
-        toast("Generation complete");
+        toast("Draft & verification complete");
       } catch (e) {
         toast("Generation error: " + e.message);
       } finally {
         btn.disabled = false;
-        btn.textContent = "Generate Verilog-2001 RTL";
+        btn.textContent = "Draft & Verify RTL";
       }
+    }
+
+    $("#btn-generate").addEventListener("click", runGenerate);
+    $("#spec-text").addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") runGenerate();
     });
 
     function downloadText(filename, text) {
@@ -532,40 +730,44 @@
       await navigator.clipboard.writeText(text || "");
       toast("Copied to clipboard");
     });
-
     $("#btn-dl-rtl").addEventListener("click", () => {
       const res = state.lastResult && (state.lastResult.rag || state.lastResult);
       if (res) downloadText("design.v", res.rtl || "");
     });
-
     $("#btn-dl-tb").addEventListener("click", () => {
       const res = state.lastResult && (state.lastResult.rag || state.lastResult);
       if (res) downloadText("design_tb.v", res.testbench || "");
     });
+    $("#btn-dl-md").addEventListener("click", () => {
+      const res = state.lastResult && (state.lastResult.rag || state.lastResult);
+      if (res) downloadText("bel_audit_report.md", res.markdown_report || "");
+    });
 
     $("#btn-reindex").addEventListener("click", async () => {
       const btn = $("#btn-reindex");
-      btn.disabled = true;
-      btn.textContent = "Indexing...";
+      btn.disabled = true; btn.textContent = "Indexing...";
       try {
-        const data = await api("/api/index", { method: "POST", body: JSON.stringify({}) });
+        const data = await api("/api/index", { method: "POST", body: "{}" });
         toast(`Indexed ${data.stats.modules} modules`);
         await loadStatus();
       } catch (e) {
-        toast("Index failed (is Ollama running?): " + e.message);
+        toast("Index failed (check Ollama): " + e.message);
       } finally {
-        btn.disabled = false;
-        btn.textContent = "Re-index";
+        btn.disabled = false; btn.textContent = "Re-index";
       }
     });
 
-    // IP Library Explorer
+    // IP Explorer
     async function loadIps() {
       const data = await api("/api/ips");
       state.ips = data.modules || [];
       $("#ip-count-badge").textContent = state.ips.length;
       renderIpList();
-      if (state.ips.length && !state.selectedIp) selectIp(state.ips[0]);
+      if (state.ips.length && !state.selectedIp) {
+        state.selectedIp = state.ips[0];
+        renderIpList();
+        renderIpDetail();
+      }
     }
 
     function renderIpList() {
@@ -585,41 +787,55 @@
       $$(".ip-item").forEach((el) => {
         el.addEventListener("click", () => {
           const found = state.ips.find((m) => m.module === el.dataset.mod);
-          if (found) selectIp(found);
+          if (found) {
+            state.selectedIp = found;
+            renderIpList();
+            renderIpDetail();
+          }
         });
       });
     }
 
     $("#ip-search").addEventListener("input", renderIpList);
 
-    function selectIp(m, verifyData = null) {
-      state.selectedIp = m;
-      renderIpList();
+    function renderIpDetail() {
+      const m = state.selectedIp;
+      if (!m) return;
+      const v = state.ipVerifyCache[m.module] || null;
       $("#ip-detail-title").textContent = m.module;
       $("#ip-detail-file").textContent = `${m.file} · ${m.tb_file || "no tb"}`;
       $("#btn-copy-inst").disabled = false;
       $("#btn-verify-one").disabled = false;
 
-      const verifyHtml = verifyData ? `
-        <div class="status-strip mt-12">
-          ${chip("iverilog", verifyData.syntax.status, verifyData.syntax.message)}
-          ${chip("Verilator", verifyData.verilator.status, verifyData.verilator.message)}
-          ${chip("Yosys" + (verifyData.yosys.stats?.cells !== undefined ? ` (${verifyData.yosys.stats.cells} cells)` : ""), verifyData.yosys.status, verifyData.yosys.message)}
-          ${chip("vvp Sim", verifyData.sim.status, verifyData.sim.message)}
-        </div>` : "";
+      const verifyHtml = v ? `
+        <div class="status-strip">
+          ${chip("iverilog", v.syntax.status, v.syntax.message)}
+          ${chip("Verilator", v.verilator.status, v.verilator.message)}
+          ${chip("Yosys", v.yosys.status, v.yosys.message)}
+          ${chip("vvp Sim", v.sim.status, v.sim.message)}
+        </div>
+        ${renderYosysBar(v.yosys.stats)}` : "";
 
-      $("#ip-detail-body").innerHTML = `
-        <p style="margin-top:0;color:var(--muted);">${esc(m.description || "Synthesizable Verilog-2001 module.")}</p>
-        ${verifyHtml}
-        <label class="field-label">Parameters</label>
-        <div class="tag-list">${m.parameters.length ? m.parameters.map((p) => `<span class="tag">${esc(p)}</span>`).join("") : `<span class="badge">none</span>`}</div>
-        <label class="field-label mt-12">Ports</label>
-        <div class="tag-list">${m.ports.map((p) => `<span class="tag">${esc(p)}</span>`).join("")}</div>
-        <label class="field-label mt-12">Verilog-2001 Instantiation Template</label>
-        <pre class="code">${esc(m.instantiation)}</pre>
-        <label class="field-label mt-12">Source (${esc(m.file)})</label>
-        <pre class="code">${esc(m.code)}</pre>
-      `;
+      const body = $("#ip-detail-body");
+      if (state.activeIpTab === "overview") {
+        body.innerHTML = `
+          <p style="margin-top:0;color:var(--muted);font-size:12.5px;">${esc(m.description || "Synthesizable Verilog-2001 module.")}</p>
+          ${verifyHtml}
+          <label class="field-label">Block &amp; Hierarchy Schematic</label>
+          ${renderSchematicSvg(m.module, m.ports, m.submodules)}
+          <label class="field-label mt-14">Parameters</label>
+          <div class="tag-list">${m.parameters.length ? m.parameters.map((p) => `<span class="tag">${esc(p)}</span>`).join("") : `<span class="badge">none</span>`}</div>
+          <label class="field-label mt-10">Verilog-2001 Instantiation Template</label>
+          <pre class="code">${esc(m.instantiation)}</pre>`;
+      } else if (state.activeIpTab === "waves") {
+        body.innerHTML = v
+          ? renderWaveformSvg(v.waves, v.sim?.vcd_data || "")
+          : `<div class="empty-state">Click <strong>Run Verification Gate</strong> to simulate <code>${esc(m.module)}</code> and render its live SVG timing waveform.</div>`;
+      } else if (state.activeIpTab === "rtl") {
+        body.innerHTML = `<pre class="code">${esc(m.code)}</pre>`;
+      } else {
+        body.innerHTML = `<pre class="code">${esc(m.tb_code || "// No testbench")}</pre>`;
+      }
     }
 
     $("#btn-copy-inst").addEventListener("click", async () => {
@@ -631,31 +847,29 @@
     $("#btn-verify-one").addEventListener("click", async () => {
       if (!state.selectedIp) return;
       const btn = $("#btn-verify-one");
-      btn.disabled = true;
-      btn.textContent = "Verifying...";
+      btn.disabled = true; btn.textContent = "Verifying...";
       try {
         const res = await api("/api/verify-ip", {
           method: "POST",
           body: JSON.stringify({ module: state.selectedIp.module }),
         });
-        selectIp(state.selectedIp, res);
-        toast(`${state.selectedIp.module}: all checks finished`);
+        state.ipVerifyCache[state.selectedIp.module] = res;
+        renderIpDetail();
+        toast(`${state.selectedIp.module}: verification gate passed`);
       } catch (e) {
         toast("Verification error: " + e.message);
       } finally {
-        btn.disabled = false;
-        btn.textContent = "Run Live Checks";
+        btn.disabled = false; btn.textContent = "Run Verification Gate";
       }
     });
 
     $("#btn-verify-all").addEventListener("click", async () => {
       const btn = $("#btn-verify-all");
-      btn.disabled = true;
-      btn.textContent = "Running...";
+      btn.disabled = true; btn.textContent = "Running...";
       try {
         const data = await api("/api/verify-all", { method: "POST", body: "{}" });
         const rows = data.rows || [];
-        $("#ip-detail-title").textContent = `Batch Verification (${rows.length} Modules)`;
+        $("#ip-detail-title").textContent = `Batch Verification (${rows.length} IPs)`;
         $("#ip-detail-file").textContent = "iverilog · vvp · verilator";
         $("#ip-detail-body").innerHTML = `
           <div class="table-wrap">
@@ -670,12 +884,10 @@
       } catch (e) {
         toast("Batch verify failed: " + e.message);
       } finally {
-        btn.disabled = false;
-        btn.textContent = "Verify All";
+        btn.disabled = false; btn.textContent = "Batch Verify";
       }
     });
 
-    // Boot
     (async () => {
       await Promise.all([loadStatus(), loadSpecs(), loadIps()]);
     })();

@@ -29,6 +29,7 @@ from rtl_agent import (
     extract_rtl_summary,
     generate_port_instantiation,
     lint_rtl,
+    parse_vcd_waves,
     save_outputs,
     simulate_rtl,
     syntax_check,
@@ -225,6 +226,9 @@ class SampleRepoRtlTests(unittest.TestCase):
         self.assertEqual(res["status"], "passed", msg=res["output"])
         self.assertIn("$dumpvars", res["vcd_data"] if "$dumpvars" in res["vcd_data"] else "$var")
         self.assertGreater(res["vcd_summary"].get("signal_count", 0), 0)
+        waves = parse_vcd_waves(res["vcd_data"])
+        self.assertGreater(waves["max_time"], 0)
+        self.assertGreater(len(waves["signals"]), 0)
 
     @unittest.skipUnless(shutil.which("verilator"), "verilator not installed")
     def test_verilator_lint_on_all_sample_modules(self) -> None:

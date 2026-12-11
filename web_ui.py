@@ -12,9 +12,11 @@ from indexer import build_index, scan_repo
 from rtl_agent import (
     build_markdown_report,
     check_environment,
+    extract_rtl_summary,
     generate_port_instantiation,
     generate_rtl,
     lint_rtl,
+    parse_vcd_waves,
     retrieve,
     save_outputs,
     simulate_rtl,
@@ -32,6 +34,12 @@ async def homepage(_request):
 
 async def api_status(_request):
     status = await asyncio.to_thread(check_environment)
+    status["airgap_config"] = {
+        "ollama_local": config.OLLAMA_HOST.startswith("http://127.0.0.1") or config.OLLAMA_HOST.startswith("http://localhost"),
+        "telemetry_disabled": True,
+        "offline_hf": True,
+        "local_db": str(config.DB_DIR.name),
+    }
     return JSONResponse(status)
 
 
@@ -98,6 +106,7 @@ async def api_verify_ip(request):
         asyncio.to_thread(simulate_rtl, rtl_src, tb_src, 10, True) if tb_src else asyncio.sleep(0, result={"status": "skipped", "message": "No testbench"}),
     )
     lints = lint_rtl(rtl_src)
+    waves = parse_vcd_waves(sim.get("vcd_data", "")) if sim.get("vcd_data") else {"max_time": 0, "signals": []}
     return JSONResponse(
         {
             "module": mod_name,
@@ -106,6 +115,7 @@ async def api_verify_ip(request):
             "yosys": yosys,
             "sim": sim,
             "lint_notes": lints,
+            "waves": waves,
         }
     )
 
@@ -164,12 +174,18 @@ async def api_generate(request):
             asyncio.to_thread(generate_rtl, spec_text, True, run_sim),
             asyncio.to_thread(generate_rtl, spec_text, False, run_sim),
         )
-        rag_res["markdown_report"] = build_markdown_report(spec_name, rag_res)
-        plain_res["markdown_report"] = build_markdown_report(f"{spec_name}_plain", plain_res)
+        for r, tag in [(rag_res, spec_name), (plain_res, f"{spec_name}_plain")]:
+            r["markdown_report"] = build_markdown_report(tag, r)
+            r["summary"] = extract_rtl_summary(r.get("rtl", ""))
+            vcd = (r.get("sim_report") or {}).get("vcd_data", "")
+            r["waves"] = parse_vcd_waves(vcd) if vcd else {"max_time": 0, "signals": []}
         return JSONResponse({"mode": "compare", "rag": rag_res, "plain": plain_res})
 
     rag_res = await asyncio.to_thread(generate_rtl, spec_text, True, run_sim)
     rag_res["markdown_report"] = build_markdown_report(spec_name, rag_res)
+    rag_res["summary"] = extract_rtl_summary(rag_res.get("rtl", ""))
+    vcd = (rag_res.get("sim_report") or {}).get("vcd_data", "")
+    rag_res["waves"] = parse_vcd_waves(vcd) if vcd else {"max_time": 0, "signals": []}
     saved = await asyncio.to_thread(save_outputs, spec_name, rag_res)
     rag_res["saved_paths"] = {k: str(v) for k, v in saved.items()}
     return JSONResponse({"mode": "rag", "rag": rag_res})

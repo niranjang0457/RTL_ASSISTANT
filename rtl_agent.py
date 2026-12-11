@@ -629,6 +629,90 @@ def parse_vcd_summary(vcd_text: str) -> dict[str, Any]:
     }
 
 
+def parse_vcd_waves(
+    vcd_text: str,
+    max_signals: int = 14,
+    max_events: int = 240,
+) -> dict[str, Any]:
+    """Parse VCD value-change events into a compact JSON structure for SVG waveform rendering."""
+    if not vcd_text.strip():
+        return {"max_time": 0, "signals": []}
+
+    code_to_meta: dict[str, dict[str, Any]] = {}
+    events_by_name: dict[str, list[list[Any]]] = {}
+    cur_time = 0
+    max_time = 0
+
+    for line in vcd_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("$var"):
+            parts = stripped.split()
+            if len(parts) >= 5:
+                try:
+                    width = int(parts[2])
+                except ValueError:
+                    width = 1
+                code = parts[3]
+                name = parts[4]
+                if code not in code_to_meta:
+                    code_to_meta[code] = {"name": name, "width": width}
+                    events_by_name.setdefault(name, [])
+        elif stripped.startswith("#"):
+            try:
+                cur_time = int(stripped[1:])
+                max_time = max(max_time, cur_time)
+            except ValueError:
+                pass
+        elif not stripped.startswith("$"):
+            val = ""
+            code = ""
+            if stripped[0] in {"0", "1", "x", "z", "X", "Z"}:
+                val = stripped[0].lower()
+                code = stripped[1:]
+            elif stripped[0] in {"b", "B"}:
+                parts = stripped.split()
+                if len(parts) >= 2:
+                    raw_bin = parts[0][1:]
+                    try:
+                        val = f"0x{int(raw_bin, 2):X}"
+                    except ValueError:
+                        val = raw_bin
+                    code = parts[1]
+            if code in code_to_meta:
+                name = code_to_meta[code]["name"]
+                ev = events_by_name[name]
+                if len(ev) < max_events:
+                    if ev and ev[-1][0] == cur_time:
+                        ev[-1][1] = val
+                    else:
+                        ev.append([cur_time, val])
+
+    ordered = sorted(
+        code_to_meta.values(),
+        key=lambda m: (-len(events_by_name.get(m["name"], [])), m["name"]),
+    )
+    seen_names: set[str] = set()
+    signals: list[dict[str, Any]] = []
+    for meta in ordered:
+        name = meta["name"]
+        if name in seen_names:
+            continue
+        seen_names.add(name)
+        signals.append(
+            {
+                "name": name,
+                "width": meta["width"],
+                "events": events_by_name.get(name, []),
+            }
+        )
+        if len(signals) >= max_signals:
+            break
+
+    return {"max_time": max_time, "signals": signals}
+
+
 def _inject_vcd_dump(tb: str, vcd_path: Path) -> str:
     """Inject `$dumpfile`/`$dumpvars` into a testbench if not already present."""
     if "$dumpfile" in tb:
