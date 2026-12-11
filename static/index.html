@@ -375,12 +375,11 @@
             <textarea id="spec-text" placeholder="Describe module name, clock/reset (i_clk, i_rst_n), interfaces, and IP reuse requirements..."></textarea>
 
             <div class="row mt-12">
-              <div class="seg" id="mode-seg">
-                <button type="button" class="active" data-mode="rag">RAG Draft</button>
-                <button type="button" data-mode="compare">RAG vs Plain</button>
-              </div>
-              <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);cursor:pointer;">
-                <input type="checkbox" id="chk-sim" checked /> vvp + VCD
+              <label style="display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--text-dim);cursor:pointer;">
+                <input type="checkbox" id="chk-sim" checked /> Run vvp + VCD
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--muted);cursor:pointer;" title="Optional demo benchmark comparing RAG+AI against Plain AI without repo context">
+                <input type="checkbox" id="chk-compare" /> Benchmark vs Plain AI
               </label>
             </div>
 
@@ -531,14 +530,6 @@
     }
 
     $$(".nav-tab").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
-
-    $$("#mode-seg button").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        $$("#mode-seg button").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        state.mode = btn.dataset.mode;
-      });
-    });
 
     $$("#out-tabs .subtab").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -989,9 +980,10 @@
       try {
         const selIdx = Number($("#spec-select").value || 0);
         const specName = (state.specs[selIdx] && state.specs[selIdx].stem) || "custom_design";
+        const mode = $("#chk-compare").checked ? "compare" : "rag";
         const data = await api("/api/generate", {
           method: "POST",
-          body: JSON.stringify({ spec, mode: state.mode, run_sim: $("#chk-sim").checked, spec_name: specName }),
+          body: JSON.stringify({ spec, mode, run_sim: $("#chk-sim").checked, spec_name: specName }),
         });
         state.lastRetrieval = null;
         state.lastResult = data;
