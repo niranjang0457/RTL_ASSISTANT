@@ -1,6 +1,6 @@
 # Local RTL-Assistant — Spec-to-RTL RAG Prototype
 
-A local-only, privacy-first **Spec-to-RTL** engineering assistant built with **Ollama**, **ChromaDB**, **Streamlit**, and open-source EDA tools (**Icarus Verilog**, **Verilator**, **Yosys**).
+A local-only, privacy-first **Spec-to-RTL** engineering assistant built with **Ollama**, **ChromaDB**, **Starlette + Uvicorn** (custom minimal offline Web UI), **Streamlit** (legacy UI), and open-source EDA tools (**Icarus Verilog**, **Verilator**, **Yosys**).
 
 All demonstration files in this repository (`sample_repo/` and `specs/`) are **100% synthetic public examples** designed to show how an organization can index its internal IP library locally and draft **Verilog-2001** RTL without sending specifications or proprietary RTL to external cloud APIs.
 
@@ -37,7 +37,10 @@ All demonstration files in this repository (`sample_repo/` and `specs/`) are **1
 
 ```text
 RTL_Assistant/
-├── app.py                  # Streamlit UI (Workbench + IP Library Explorer)
+├── web_ui.py               # Minimal offline Web UI server (Starlette + Uvicorn on port 8502)
+├── static/
+│   └── index.html          # BEL · RTL Studio frontend (Live 4-gate editor, SVG Logic Analyzer, Schematic, Audit Drawer)
+├── app.py                  # Legacy Streamlit UI (Workbench + IP Library Explorer)
 ├── cli.py                  # Command-line interface (check, list-ips, instantiate, retrieve, verify-repo, index, generate)
 ├── rtl_agent.py            # RAG retrieval, LLM drafting, repair loops, lint, Verilator/Yosys/vvp runners
 ├── indexer.py              # Verilog parser & ChromaDB/Ollama local indexer
@@ -132,13 +135,23 @@ If any EDA tool is absent from `PATH`, its checks cleanly report `skipped`.
 
 ## Usage
 
-### Streamlit Web UI
+### Minimal Offline Web UI — BEL · RTL Studio (Recommended)
+```bash
+python web_ui.py
+```
+Open `http://127.0.0.1:8502` in your browser:
+- **Workbench:** Load a sample spec (or import `.txt`, `.md`, or text-based `.pdf`), preview RAG/lexical IP matches, or click **Draft & Verify RTL** (`RAG Draft` or `RAG vs Plain`).
+- **Live Edit & 4-Gate Re-Verify:** Toggle **Live Edit** (or click **Open in Workbench** from any IP) to edit Verilog-2001 RTL/testbenches and run `iverilog`, `Verilator`, `Yosys`, and `vvp` in real time—even when Ollama is offline.
+- **Interactive SVG Logic Analyzer & Block Schematic:** Hover waveforms for a live timestamp/signal HUD, filter signals, zoom `1x/2x/4x`, export `.vcd`, and inspect directional port/submodule schematics.
+- **BEL Compliance Scorecard & Yosys Breakdown:** View a `0–100%` Verilog-2001 compliance grade alongside Yosys cell-type counts and sequential/combinational footprint.
+- **Command Palette (`Ctrl+K` / `Cmd+K`) & Air-Gap Audit Drawer:** Jump across all 40 IPs and 18 spec presets, or inspect localhost-only inference, disabled telemetry flags, and local EDA tool versions.
+- **IP Catalog:** Filter all 40 modules, copy instantiation templates, run **4-Gate Verify** per module, or run **Batch Verify** across the entire catalog.
+
+### Legacy Streamlit Web UI
 ```bash
 streamlit run app.py
 ```
-Open `http://localhost:8501` in your browser:
-- **Spec-to-RTL Workbench:** Load a sample spec (or upload `.txt`/`.pdf`), click **Preview Retrieved IPs** to inspect RAG/lexical matches without calling the LLM, or click **Generate RTL** to compare **With Repo Knowledge (RAG)** side-by-side against **Plain AI (No Repo)** with live EDA checks and `.v`/`_tb.v`/`.vcd`/`.md` downloads.
-- **IP Library Explorer:** Search and filter all 40 sample IPs, generate Verilog-2001 instantiation templates, run **Verify All Repo IPs (Batch)** across the entire library, or run live **iverilog + vvp + Verilator + Yosys** verification on any individual module.
+Open `http://localhost:8501` in your browser.
 
 ### Command-Line Interface (`cli.py`)
 ```bash
