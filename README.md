@@ -11,7 +11,7 @@ All demonstration files in this repository (`sample_repo/` and `specs/`) are **1
 ## Key Prototype Capabilities
 - **Local-Only Inference & Embeddings:** Configured to use only the local Ollama server (`http://127.0.0.1:11434`), with ChromaDB/Streamlit telemetry disabled. *(Note: software configuration alone does not prove a machine is physically air-gapped; physical network isolation must be verified at the system/network level.)*
 - **Repository-Aware RTL Drafting (RAG):** Indexes Verilog/SystemVerilog IP modules (`module ... endmodule`), parameters, ports, descriptions, and submodule instantiations into a persistent local ChromaDB vector store (`chroma_db/`), while excluding testbench files (`*_tb.v`, `tb/`) from IP retrieval.
-- **Rich Synthetic IP Library (`sample_repo/`):** Includes 21 synthesizable Verilog-2001 modules (`apb_slave_regs`, `arbiter_rr`, `axi_lite_slave`, `axis_pipeline_stage`, `baud_gen`, `crc16_ccitt`, `debouncer`, `edge_detector`, `fifo_async_gray`, `fifo_sync`, `gray_counter`, `i2c_master`, `pwm_gen`, `reset_sync`, `skid_buffer`, `spi_master`, `sync_2ff`, `timer_32bit`, `uart_rx`, `uart_tx`, `watchdog_timer`) plus 21 matching self-checking testbenches in `sample_repo/tb/`.
+- **Rich Synthetic IP Library (`sample_repo/`):** Includes 25 synthesizable Verilog-2001 modules (`apb_slave_regs`, `arbiter_fixed`, `arbiter_rr`, `axi_lite_slave`, `axis_pipeline_stage`, `baud_gen`, `crc16_ccitt`, `debouncer`, `edge_detector`, `fifo_async_gray`, `fifo_sync`, `gray_counter`, `i2c_master`, `i2c_slave`, `pulse_sync`, `pwm_gen`, `reset_sync`, `skid_buffer`, `spi_master`, `spi_slave`, `sync_2ff`, `timer_32bit`, `uart_rx`, `uart_tx`, `watchdog_timer`) plus 25 matching self-checking testbenches in `sample_repo/tb/`.
 - **Side-by-Side Comparison:** Compares **With Repo Knowledge (RAG)** against **Plain AI (No Repo)** on the same specification, highlighting reused IP modules, syntax/simulation metrics, and exact port names.
 - **No-Match Handling & Lexical Fallback:** Demonstrates via `specs/spec_no_match.txt` that when no matching IP exists in the repository, the assistant does not fabricate a repo match and still drafts a standalone module, with automatic lexical fallback if ChromaDB/Ollama embeddings are unavailable.
 - **Automated Verilog-2001 Syntax, Lint, Synthesis & Simulation:** Compiles drafted RTL and testbenches using `iverilog -g2001 -Wall` (with up to two automated repair attempts if compilation fails), runs enhanced static Verilog-2001 lint checks, optionally runs `verilator --lint-only -Wall`, `yosys` synthesis-readiness (`hierarchy; proc; check`), and `vvp` simulation, and exports `.v`, `_tb.v`, and `.md` reports.
@@ -31,6 +31,8 @@ All demonstration files in this repository (`sample_repo/` and `specs/`) are **1
 | `spec_pwm_timer_soc.txt` | AXI-Lite controlled PWM & 32-bit timer | `axi_lite_slave`, `pwm_gen`, `timer_32bit` |
 | `spec_cdc_async_bridge.txt` | Dual-clock CDC async FIFO & reset bridge | `reset_sync`, `fifo_async_gray`, `sync_2ff` |
 | `spec_axis_packet_mux.txt` | 2-to-1 AXI4-Stream packet mux with CRC-16 | `arbiter_rr`, `axis_pipeline_stage`, `crc16_ccitt` |
+| `spec_spi_loopback_test.txt` | SPI master-to-slave loopback with RX FIFO | `spi_master`, `spi_slave`, `fifo_sync` |
+| `spec_cdc_pulse_handshake.txt` | Cross-domain pulse transfer & event counter | `reset_sync`, `pulse_sync` |
 | `spec_no_match.txt` | Standalone PWM generator (No Repo Match) | None |
 
 ---

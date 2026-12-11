@@ -271,7 +271,7 @@ def lint_rtl(rtl: str) -> list[str]:
         if re.search(pattern, cleaned):
             findings.append(message)
 
-    if re.search(r"\balways(?:_ff)?\s*@\s*\(\s*posedge\b", cleaned) and not re.search(r"\bi_rst_n\b", cleaned):
+    if re.search(r"\balways(?:_ff)?\s*@\s*\(\s*posedge\b", cleaned) and not re.search(r"\bi_(?:[a-z]+_)*rst_n\b", cleaned):
         findings.append("Sequential logic detected without standard active-low reset `i_rst_n`.")
 
     case_count = len(re.findall(r"\bcase\s*\(", cleaned))
@@ -503,7 +503,58 @@ def syntax_check(rtl: str, tb: str) -> dict[str, Any]:
         }
 
 
-def simulate_rtl(rtl: str, tb: str, timeout_sec: int = 10) -> dict[str, Any]:
+def parse_vcd_summary(vcd_text: str) -> dict[str, Any]:
+    """Parse signal declarations and transition counts from a VCD waveform file."""
+    signals: dict[str, str] = {}
+    transitions: dict[str, int] = {}
+    max_time = 0
+    for line in vcd_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("$var"):
+            parts = stripped.split()
+            if len(parts) >= 5:
+                code = parts[3]
+                name = parts[4]
+                signals.setdefault(code, name)
+                transitions.setdefault(name, 0)
+        elif stripped.startswith("#"):
+            try:
+                max_time = max(max_time, int(stripped[1:]))
+            except ValueError:
+                pass
+        elif stripped and not stripped.startswith("$"):
+            if stripped[0] in {"0", "1", "x", "z", "X", "Z"}:
+                code = stripped[1:]
+            elif stripped[0] in {"b", "B", "r", "R"}:
+                parts = stripped.split()
+                code = parts[1] if len(parts) >= 2 else ""
+            else:
+                code = ""
+            if code in signals:
+                name = signals[code]
+                transitions[name] = transitions.get(name, 0) + 1
+    return {
+        "signal_count": len(signals),
+        "max_time": max_time,
+        "transitions": transitions,
+    }
+
+
+def _inject_vcd_dump(tb: str, vcd_path: Path) -> str:
+    """Inject `$dumpfile`/`$dumpvars` into a testbench if not already present."""
+    if "$dumpfile" in tb:
+        return tb
+    tb_mod_match = re.search(r"\bmodule\s+([A-Za-z_][A-Za-z0-9_$]*)\b[^;]*;", tb)
+    if not tb_mod_match:
+        return tb
+    hook = (
+        f'\n    initial begin\n        $dumpfile("{vcd_path.as_posix()}");\n'
+        f"        $dumpvars(0, {tb_mod_match.group(1)});\n    end\n"
+    )
+    return tb[: tb_mod_match.end()] + hook + tb[tb_mod_match.end() :]
+
+
+def simulate_rtl(rtl: str, tb: str, timeout_sec: int = 10, dump_vcd: bool = False) -> dict[str, Any]:
     """Compile RTL + testbench with `iverilog -g2001` and run `vvp` simulation."""
     iverilog_bin = shutil.which("iverilog")
     vvp_bin = shutil.which("vvp")
@@ -527,8 +578,10 @@ def simulate_rtl(rtl: str, tb: str, timeout_sec: int = 10) -> dict[str, Any]:
         rtl_file = tmp_path / "design.v"
         tb_file = tmp_path / "design_tb.v"
         out_vvp = tmp_path / "sim.vvp"
+        vcd_file = tmp_path / "wave.vcd"
+        tb_to_write = _inject_vcd_dump(tb, vcd_file) if dump_vcd else tb
         rtl_file.write_text(rtl, encoding="utf-8")
-        tb_file.write_text(tb, encoding="utf-8")
+        tb_file.write_text(tb_to_write, encoding="utf-8")
 
         compile_cmd = [iverilog_bin, "-g2001", "-Wall", "-o", str(out_vvp)]
         if Path(config.REPO_DIR).is_dir():
@@ -547,6 +600,7 @@ def simulate_rtl(rtl: str, tb: str, timeout_sec: int = 10) -> dict[str, Any]:
         try:
             sproc = subprocess.run(
                 [vvp_bin, str(out_vvp)],
+                cwd=str(tmp_path),
                 capture_output=True,
                 text=True,
                 timeout=timeout_sec,
@@ -562,18 +616,27 @@ def simulate_rtl(rtl: str, tb: str, timeout_sec: int = 10) -> dict[str, Any]:
 
         sim_out = (sproc.stdout + "\n" + sproc.stderr).strip()
         has_fail = bool(re.search(r"\b(FAIL|ERROR|FATAL)\b", sim_out))
+        vcd_data = ""
+        vcd_summary: dict[str, Any] = {}
+        if dump_vcd and vcd_file.is_file():
+            vcd_data = vcd_file.read_text(encoding="utf-8", errors="replace")
+            vcd_summary = parse_vcd_summary(vcd_data)
         if sproc.returncode == 0 and not has_fail:
             return {
                 "status": "passed",
                 "passed": True,
                 "message": "vvp simulation completed with no reported failures.",
                 "output": sim_out,
+                "vcd_data": vcd_data,
+                "vcd_summary": vcd_summary,
             }
         return {
             "status": "failed",
             "passed": False,
             "message": "vvp simulation reported failures or non-zero exit.",
             "output": sim_out,
+            "vcd_data": vcd_data,
+            "vcd_summary": vcd_summary,
         }
 
 
@@ -839,7 +902,7 @@ def generate_rtl(
     if report["status"] == "passed":
         if run_sim:
             _notify("Running `vvp` simulation...")
-            sim_report = simulate_rtl(rtl, tb)
+            sim_report = simulate_rtl(rtl, tb, dump_vcd=True)
             if sim_report["status"] == "failed":
                 _notify("Simulation failed; attempting 1 simulation-feedback repair...")
                 sim_repair_prompt = (
@@ -856,7 +919,7 @@ def generate_rtl(
                 fix_syntax = syntax_check(rtl_fix, tb_fix)
                 if fix_syntax["status"] == "passed":
                     rtl, tb, report = rtl_fix, tb_fix, fix_syntax
-                    sim_report = simulate_rtl(rtl, tb)
+                    sim_report = simulate_rtl(rtl, tb, dump_vcd=True)
                     lint_findings = lint_rtl(rtl)
                     rtl_summary = extract_rtl_summary(rtl)
                 warnings.append(f"Performed 1 simulation-feedback repair attempt; final sim status: {sim_report['status']}.")

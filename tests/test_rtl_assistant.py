@@ -126,7 +126,7 @@ class AgentHelpersTests(unittest.TestCase):
 
     def test_scan_repo_discovers_all_modules(self) -> None:
         mods = scan_repo()
-        self.assertGreaterEqual(len(mods), 21)
+        self.assertGreaterEqual(len(mods), 25)
         self.assertTrue(all(m["tb_file"] for m in mods))
 
     def test_save_outputs(self) -> None:
@@ -149,7 +149,7 @@ class AgentHelpersTests(unittest.TestCase):
 class SampleRepoRtlTests(unittest.TestCase):
     def test_all_sample_modules_compile_cleanly(self) -> None:
         v_files = sorted(config.REPO_DIR.glob("*.v"))
-        self.assertGreaterEqual(len(v_files), 21)
+        self.assertGreaterEqual(len(v_files), 25)
         for v_file in v_files:
             with self.subTest(module=v_file.name):
                 res = syntax_check(v_file.read_text(encoding="utf-8"), "")
@@ -158,7 +158,7 @@ class SampleRepoRtlTests(unittest.TestCase):
     def test_all_sample_testbenches_simulate_pass(self) -> None:
         tb_dir = config.REPO_DIR / "tb"
         tb_files = sorted(tb_dir.glob("*_tb.v"))
-        self.assertGreaterEqual(len(tb_files), 21)
+        self.assertGreaterEqual(len(tb_files), 25)
         for tb_file in tb_files:
             mod_name = tb_file.stem.removesuffix("_tb") + ".v"
             rtl_file = config.REPO_DIR / mod_name
@@ -170,6 +170,14 @@ class SampleRepoRtlTests(unittest.TestCase):
                 )
                 self.assertEqual(res["status"], "passed", msg=res["output"])
                 self.assertIn("PASS:", res["output"])
+
+    def test_simulate_rtl_captures_vcd_summary(self) -> None:
+        rtl = (config.REPO_DIR / "edge_detector.v").read_text(encoding="utf-8")
+        tb = (config.REPO_DIR / "tb" / "edge_detector_tb.v").read_text(encoding="utf-8")
+        res = simulate_rtl(rtl, tb, dump_vcd=True)
+        self.assertEqual(res["status"], "passed", msg=res["output"])
+        self.assertIn("$dumpvars", res["vcd_data"] if "$dumpvars" in res["vcd_data"] else "$var")
+        self.assertGreater(res["vcd_summary"].get("signal_count", 0), 0)
 
     @unittest.skipUnless(shutil.which("verilator"), "verilator not installed")
     def test_verilator_lint_on_sample_module(self) -> None:

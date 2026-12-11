@@ -1,0 +1,31 @@
+SPECIFICATION: cdc_pulse_handshake (Synthetic Public Demo)
+==============================================================
+
+1. Overview
+Design a synthesizable Verilog-2001 cross-domain event counter named
+`cdc_pulse_handshake` that synchronizes resets in both domains (`reset_sync`),
+transfers single-cycle trigger pulses from source to destination (`pulse_sync`),
+and counts synchronized pulses in the destination domain.
+
+2. Parameters
+- CNT_WIDTH : Integer, default 16
+
+3. Port Table
+| Port Name     | Direction | Width     | Description                           |
+|---------------|-----------|-----------|---------------------------------------|
+| i_src_clk     | input     | 1         | Source clock domain                   |
+| i_dst_clk     | input     | 1         | Destination clock domain              |
+| i_async_rst_n | input     | 1         | Asynchronous active-low system reset  |
+| i_src_pulse   | input     | 1         | Single-cycle pulse in source domain   |
+| i_dst_clr     | input     | 1         | Clear destination counter             |
+| o_dst_pulse   | output    | 1         | Synchronized pulse in destination     |
+| o_dst_count   | output    | CNT_WIDTH | Count of synchronized pulses          |
+
+4. Functional Behavior
+- Synchronize `i_async_rst_n` into `i_src_clk` and `i_dst_clk` using `reset_sync`.
+- Instantiate `pulse_sync` to transfer `i_src_pulse` to `o_dst_pulse`.
+- Increment `o_dst_count` on each `o_dst_pulse`, or clear synchronously on `i_dst_clr`.
+
+5. Required Coding Style
+- Pure Verilog-2001 only (`iverilog -g2001`).
+- Named port connections for `reset_sync` and `pulse_sync`.

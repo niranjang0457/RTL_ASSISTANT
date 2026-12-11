@@ -13,6 +13,7 @@ from rtl_agent import (
     save_outputs,
     simulate_rtl,
     syntax_check,
+    verilator_lint,
     yosys_synth_check,
 )
 
@@ -35,7 +36,7 @@ def _cmd_check() -> int:
     return 0
 
 
-def _cmd_verify_repo(run_yosys: bool = False) -> int:
+def _cmd_verify_repo(run_yosys: bool = False, run_verilator: bool = False) -> int:
     modules = scan_repo()
     if not modules:
         print(f"No modules found in {config.REPO_DIR}")
@@ -64,7 +65,10 @@ def _cmd_verify_repo(run_yosys: bool = False) -> int:
             if yres["status"] not in {"passed", "skipped"}:
                 failures += 1
             ystats = yres.get("stats") or {}
-            extra = f" | yosys={yres['status']} (cells={ystats.get('cells', '-')}, ffs={ystats.get('flip_flops', '-')})"
+            extra += f" | yosys={yres['status']} (cells={ystats.get('cells', '-')})"
+        if run_verilator:
+            vres = verilator_lint(mod["code"])
+            extra += f" | verilator={vres['status']}"
         print(
             f"- {name:<20} | syntax={syn['status']:<7} | sim={sim_status:<7} | lint_notes={len(lints)}{extra}"
         )
@@ -106,6 +110,7 @@ def main() -> int:
     sub.add_parser("check", help="Inspect local Ollama, ChromaDB, and EDA tools.")
     ver_p = sub.add_parser("verify-repo", help="Compile and simulate all sample_repo IPs.")
     ver_p.add_argument("--yosys", action="store_true", help="Also run Yosys synthesis & cell stats.")
+    ver_p.add_argument("--verilator", action="store_true", help="Also run Verilator --lint-only.")
 
     idx_p = sub.add_parser("index", help="Build local ChromaDB index from sample_repo.")
     idx_p.add_argument("--include-tb", action="store_true", help="Also index testbenches.")
@@ -120,7 +125,7 @@ def main() -> int:
     if args.command == "check":
         return _cmd_check()
     if args.command == "verify-repo":
-        return _cmd_verify_repo(run_yosys=args.yosys)
+        return _cmd_verify_repo(run_yosys=args.yosys, run_verilator=args.verilator)
     if args.command == "index":
         return _cmd_index(include_tb=args.include_tb)
     if args.command == "generate":

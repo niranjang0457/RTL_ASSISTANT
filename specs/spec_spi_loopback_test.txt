@@ -1,0 +1,33 @@
+SPECIFICATION: spi_loopback_ctrl (Synthetic Public Demo)
+============================================================
+
+1. Overview
+Design a synthesizable Verilog-2001 SPI loopback test subsystem named
+`spi_loopback_ctrl` that pairs `spi_master` with `spi_slave` and buffers
+received slave bytes in `fifo_sync`.
+
+2. Parameters
+- CLK_DIV    : Integer, default 4
+- DATA_WIDTH : Integer, default 8
+- FIFO_DEPTH : Integer, default 16
+
+3. Port Table
+| Port Name   | Direction | Width      | Description                       |
+|-------------|-----------|------------|-----------------------------------|
+| i_clk       | input     | 1          | System clock                      |
+| i_rst_n     | input     | 1          | Active-low asynchronous reset     |
+| i_start     | input     | 1          | Trigger SPI master transaction    |
+| i_tx_data   | input     | DATA_WIDTH | Byte to send from master to slave |
+| i_rd_en     | input     | 1          | Pop received byte from RX FIFO    |
+| o_rd_data   | output    | DATA_WIDTH | Byte popped from RX FIFO          |
+| o_fifo_empty| output    | 1          | RX FIFO empty flag                |
+| o_busy      | output    | 1          | SPI master busy flag              |
+
+4. Functional Behavior
+- Instantiate `spi_master` and connect its `o_sclk`, `o_cs_n`, `o_mosi`, and
+  `i_miso` to `spi_slave`.
+- Whenever `spi_slave` asserts `o_rx_valid`, push `o_rx_data` into `fifo_sync`.
+
+5. Required Coding Style
+- Pure Verilog-2001 only (`iverilog -g2001`).
+- Named port connections for `spi_master`, `spi_slave`, and `fifo_sync`.

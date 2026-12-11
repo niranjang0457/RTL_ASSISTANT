@@ -152,6 +152,22 @@ def _render_result_tab(tab_label: str, result: dict, show_rag_details: bool) -> 
         _render_status_card("Verilog-2001 Syntax (`iverilog -g2001`)", syntax_rep)
     with check_col2:
         _render_status_card("Simulation (`vvp`)", sim_rep)
+        if sim_rep.get("vcd_data"):
+            vcd_sum = sim_rep.get("vcd_summary") or {}
+            with st.expander(
+                f"VCD Waveform Summary ({vcd_sum.get('signal_count', 0)} signals, end t={vcd_sum.get('max_time', 0)})"
+            ):
+                transitions = vcd_sum.get("transitions") or {}
+                top_sigs = sorted(transitions.items(), key=lambda kv: kv[1], reverse=True)[:12]
+                for sig_name, cnt in top_sigs:
+                    st.write(f"- `{sig_name}`: `{cnt}` transitions")
+                st.download_button(
+                    label="Download Waveform (.vcd)",
+                    data=sim_rep["vcd_data"],
+                    file_name=f"wave_{tab_label}.vcd",
+                    mime="text/plain",
+                    key=f"dl_vcd_{tab_label}",
+                )
 
     eda_col1, eda_col2 = st.columns(2)
     with eda_col1:
@@ -298,7 +314,16 @@ def main() -> None:
                     _render_status_card("iverilog -g2001", syntax_check(rtl_src, tb_src))
                     _render_status_card("Verilator Lint", verilator_lint(rtl_src))
                 with c2:
-                    _render_status_card("vvp Simulation", simulate_rtl(rtl_src, tb_src))
+                    sim_live = simulate_rtl(rtl_src, tb_src, dump_vcd=True)
+                    _render_status_card("vvp Simulation", sim_live)
+                    if sim_live.get("vcd_data"):
+                        st.download_button(
+                            label="Download IP Waveform (.vcd)",
+                            data=sim_live["vcd_data"],
+                            file_name=f"{selected_name}.vcd",
+                            mime="text/plain",
+                            key=f"dl_ip_vcd_{selected_name}",
+                        )
                     _render_status_card("Yosys Synthesis", yosys_synth_check(rtl_src))
 
             with st.expander("View Module RTL Source", expanded=True):
