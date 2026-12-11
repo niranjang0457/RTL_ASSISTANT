@@ -245,6 +245,49 @@ class SampleRepoRtlTests(unittest.TestCase):
         res = yosys_synth_check(rtl)
         self.assertEqual(res["status"], "passed", msg=res["output"])
         self.assertGreater(res["stats"].get("cells", 0), 0)
+        self.assertIsInstance(res["stats"].get("cell_breakdown"), dict)
+
+    def test_bel_compliance_and_port_details(self) -> None:
+        from rtl_agent import compute_bel_compliance, extract_port_details, get_tool_versions
+
+        rtl = (config.REPO_DIR / "edge_detector.v").read_text(encoding="utf-8")
+        details = extract_port_details(rtl)
+        self.assertTrue(any(d["name"] == "i_clk" and d["dir"] == "input" for d in details))
+        self.assertTrue(any(d["dir"] == "output" for d in details))
+
+        comp = compute_bel_compliance(
+            rtl,
+            syn={"status": "passed"},
+            ver={"status": "passed"},
+            yosys={"status": "passed"},
+            sim={"status": "passed"},
+            lint_notes=[],
+        )
+        self.assertEqual(comp["score"], 100)
+        self.assertEqual(comp["grade"], "A+")
+
+        versions = get_tool_versions()
+        self.assertIn("iverilog", versions)
+
+    def test_web_ui_verify_custom_endpoint(self) -> None:
+        from starlette.testclient import TestClient
+        import web_ui
+
+        rtl = (config.REPO_DIR / "edge_detector.v").read_text(encoding="utf-8")
+        tb = (config.REPO_DIR / "tb" / "edge_detector_tb.v").read_text(encoding="utf-8")
+        client = TestClient(web_ui.app)
+
+        r_status = client.get("/api/status")
+        self.assertEqual(r_status.status_code, 200)
+        self.assertIn("tool_versions", r_status.json())
+
+        r_ver = client.post("/api/verify-custom", json={"rtl": rtl, "tb": tb, "run_sim": True})
+        self.assertEqual(r_ver.status_code, 200)
+        payload = r_ver.json()["rag"]
+        self.assertEqual(payload["syntax_report"]["status"], "passed")
+        self.assertEqual(payload["sim_report"]["status"], "passed")
+        self.assertEqual(payload["compliance"]["score"], 100)
+        self.assertGreater(payload["waves"]["max_time"], 0)
 
 
 if __name__ == "__main__":

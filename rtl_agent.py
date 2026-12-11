@@ -357,6 +357,128 @@ def lint_rtl(rtl: str) -> list[str]:
     return list(dict.fromkeys(findings))
 
 
+def extract_port_details(rtl: str) -> list[dict[str, str]]:
+    """Parse Verilog-2001 port declarations into direction, width, and name."""
+    if not rtl.strip():
+        return []
+    cleaned = _strip_comments(rtl)
+    details: list[dict[str, str]] = []
+    seen: set[str] = set()
+    pattern = re.compile(
+        r"\b(input|output|inout)\s+(?:wire\s+|reg\s+|signed\s+)*(\[[^\]\n]+\])?\s*([A-Za-z_][A-Za-z0-9_$,\s]*)"
+    )
+    for m in pattern.finditer(cleaned):
+        direction = m.group(1)
+        width = (m.group(2) or "").strip() or "1"
+        raw_names = m.group(3).split(")")[0].split(";")[0]
+        for token in raw_names.split(","):
+            name = token.strip()
+            if name and re.match(r"^[A-Za-z_][A-Za-z0-9_$]*$", name) and name not in seen:
+                seen.add(name)
+                details.append({"name": name, "dir": direction, "width": width})
+    return details
+
+
+def get_tool_versions() -> dict[str, str]:
+    """Return single-line version strings for installed local EDA tools."""
+    versions: dict[str, str] = {}
+    cmds = {
+        "iverilog": ["iverilog", "-V"],
+        "verilator": ["verilator", "--version"],
+        "yosys": ["yosys", "-V"],
+    }
+    for name, cmd in cmds.items():
+        exe = shutil.which(cmd[0])
+        if not exe:
+            versions[name] = "not installed"
+            continue
+        try:
+            proc = subprocess.run([exe, *cmd[1:]], capture_output=True, text=True, timeout=3, check=False)
+            first_line = (proc.stdout or proc.stderr or "").strip().splitlines()[0]
+            versions[name] = first_line[:80]
+        except Exception:
+            versions[name] = "available"
+    return versions
+
+
+def compute_bel_compliance(
+    rtl: str,
+    syn: dict[str, Any] | None = None,
+    ver: dict[str, Any] | None = None,
+    yosys: dict[str, Any] | None = None,
+    sim: dict[str, Any] | None = None,
+    lint_notes: list[str] | None = None,
+) -> dict[str, Any]:
+    """Compute a BEL Defence Verilog-2001 compliance scorecard (0-100)."""
+    syn = syn or {}
+    ver = ver or {}
+    yosys = yosys or {}
+    sim = sim or {}
+    lint_notes = lint_notes if lint_notes is not None else lint_rtl(rtl)
+    ports = _extract_ports(rtl) if rtl.strip() else []
+
+    checks: list[dict[str, str]] = [
+        {
+            "id": "iverilog",
+            "label": "iverilog -g2001 Compile",
+            "status": "pass" if syn.get("status") == "passed" else ("skip" if syn.get("status") == "skipped" else "fail"),
+            "weight": 20,
+        },
+        {
+            "id": "verilator",
+            "label": "Verilator Strict Lint",
+            "status": "pass" if ver.get("status") == "passed" else ("skip" if ver.get("status") == "skipped" else "fail"),
+            "weight": 15,
+        },
+        {
+            "id": "yosys",
+            "label": "Yosys Synthesis Check",
+            "status": "pass" if yosys.get("status") == "passed" else ("skip" if yosys.get("status") == "skipped" else "fail"),
+            "weight": 15,
+        },
+        {
+            "id": "sim",
+            "label": "Self-Checking Simulation",
+            "status": "pass" if sim.get("status") == "passed" else ("skip" if sim.get("status") in ("skipped", "no-tb", None) else "fail"),
+            "weight": 20,
+        },
+        {
+            "id": "rst_n",
+            "label": "Active-Low Reset (i_rst_n)",
+            "status": "pass" if ("i_rst_n" in ports or not any("i_rst_n" in n for n in lint_notes)) else "warn",
+            "weight": 10,
+        },
+        {
+            "id": "port_prefix",
+            "label": "BEL Port Naming (i_ / o_)",
+            "status": "pass" if ports and all(p.startswith(("i_", "o_", "io_")) for p in ports) else "warn",
+            "weight": 10,
+        },
+        {
+            "id": "synth_clean",
+            "label": "Zero Static Lint Findings",
+            "status": "pass" if len(lint_notes) == 0 else "warn",
+            "weight": 10,
+        },
+    ]
+
+    earned = 0
+    possible = 0
+    for chk in checks:
+        w = int(chk["weight"])
+        if chk["status"] == "skip":
+            continue
+        possible += w
+        if chk["status"] == "pass":
+            earned += w
+        elif chk["status"] == "warn":
+            earned += w // 2
+
+    score = round((earned / possible) * 100) if possible else 0
+    grade = "A+" if score >= 95 else "A" if score >= 85 else "B" if score >= 70 else "C"
+    return {"score": score, "grade": grade, "checks": checks}
+
+
 def extract_rtl_summary(rtl: str) -> dict[str, Any]:
     """Extract top-level module metadata (name, ports, parameters, submodules, LOC) from RTL."""
     cleaned = _strip_comments(rtl)
@@ -456,20 +578,26 @@ def verilator_lint(rtl: str) -> dict[str, Any]:
         }
 
 
-def _parse_yosys_stats(output: str) -> dict[str, int]:
-    """Parse cell, flip-flop, and wire counts from Yosys `stat` output."""
+def _parse_yosys_stats(output: str) -> dict[str, Any]:
+    """Parse cell, flip-flop, wire counts, and cell-type breakdown from Yosys `stat` output."""
     cells_m = re.search(r"Number of cells:\s+(\d+)", output)
     wires_m = re.search(r"Number of wires:\s+(\d+)", output)
+    wire_bits_m = re.search(r"Number of wire bits:\s+(\d+)", output)
     dff_count = sum(
         int(m.group(1))
         for m in re.finditer(r"^\s*\$_?(?:DFF|SDFF|ADFF|DFFE|DLATCH)[^\s]*\s+(\d+)\s*$", output, re.MULTILINE)
     )
+    cell_breakdown: dict[str, int] = {}
+    for m in re.finditer(r"^\s*(\$[^\s]+)\s+(\d+)\s*$", output, re.MULTILINE):
+        cell_breakdown[m.group(1)] = cell_breakdown.get(m.group(1), 0) + int(m.group(2))
     cells = int(cells_m.group(1)) if cells_m else 0
     return {
         "cells": cells,
         "flip_flops": dff_count,
         "comb_cells": max(0, cells - dff_count),
         "wires": int(wires_m.group(1)) if wires_m else 0,
+        "wire_bits": int(wire_bits_m.group(1)) if wire_bits_m else 0,
+        "cell_breakdown": cell_breakdown,
     }
 
 
