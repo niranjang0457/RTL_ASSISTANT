@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RTL-Assistant — Local Spec-to-RTL</title>
+  <style>
+    :root {
+      --bg: #0b0d10;
+      --surface: #12151b;
+      --surface-2: #181c24;
+      --border: #232834;
+      --border-hi: #32394a;
+      --text: #e8ecf3;
+      --muted: #8b95a7;
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.14);
+      --green: #10b981;
+      --green-soft: rgba(16, 185, 129, 0.14);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.14);
+      --mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      --radius: 10px;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%;
+      background: var(--bg); color: var(--text);
+      font-family: var(--sans); font-size: 14px; line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Topbar */
+    .topbar {
+      height: 54px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(11, 13, 16, 0.85);
+      backdrop-filter: blur(10px);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 22px;
+      position: sticky; top: 0; z-index: 20;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: -0.01em; }
+    .brand-dot {
+      width: 9px; height: 9px; border-radius: 50%;
+      background: var(--accent); box-shadow: 0 0 12px var(--accent);
+    }
+    .badge {
+      font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 999px;
+      border: 1px solid var(--border-hi); color: var(--muted); background: var(--surface);
+    }
+
+    .nav-tabs { display: flex; gap: 4px; background: var(--surface); padding: 3px; border-radius: 8px; border: 1px solid var(--border); }
+    .nav-tab {
+      background: transparent; border: none; color: var(--muted);
+      padding: 5px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500;
+      transition: all 0.15s ease;
+    }
+    .nav-tab:hover { color: var(--text); }
+    .nav-tab.active { background: var(--surface-2); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.35); }
+
+    .env-bar { display: flex; align-items: center; gap: 8px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 11.5px; padding: 3px 9px; border-radius: 999px;
+      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--green); }
+    .dot.warn { background: var(--amber); }
+    .dot.err { background: var(--red); }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 7px 13px; border-radius: 8px; font-size: 13px; font-weight: 500;
+      border: 1px solid var(--border-hi); background: var(--surface-2); color: var(--text);
+      cursor: pointer; transition: all 0.15s ease;
+    }
+    .btn:hover:not(:disabled) { border-color: #475166; background: #1f2430; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: #2563eb; border-color: #2563eb; }
+    .btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
+
+    /* Layout */
+    .container { max-width: 1440px; margin: 0 auto; padding: 20px 22px; }
+    .view { display: none; }
+    .view.active { display: block; }
+
+    .grid-2 { display: grid; grid-template-columns: 440px 1fr; gap: 18px; align-items: start; }
+    .explorer-grid { display: grid; grid-template-columns: 320px 1fr; gap: 18px; align-items: start; }
+    @media (max-width: 980px) {
+      .grid-2, .explorer-grid { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); overflow: hidden;
+    }
+    .card-head {
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .card-title { font-size: 13px; font-weight: 600; color: var(--text); }
+    .card-body { padding: 16px; }
+
+    label.field-label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; font-weight: 500; }
+    select, input[type="text"], textarea {
+      width: 100%; background: var(--bg); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 10px; font-family: inherit; font-size: 13px;
+      outline: none; transition: border-color 0.15s;
+    }
+    select:focus, input[type="text"]:focus, textarea:focus { border-color: var(--accent); }
+    textarea {
+      font-family: var(--mono); font-size: 12.5px; line-height: 1.55;
+      min-height: 250px; resize: vertical;
+    }
+
+    .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .mt-12 { margin-top: 12px; }
+    .mt-16 { margin-top: 16px; }
+    .spacer { flex: 1; }
+
+    /* Segmented toggle */
+    .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; }
+    .seg button {
+      border: none; background: transparent; color: var(--muted); padding: 4px 10px;
+      font-size: 12px; border-radius: 6px; cursor: pointer;
+    }
+    .seg button.active { background: var(--surface-2); color: var(--text); }
+
+    /* Status chips */
+    .status-strip { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+    .status-chip {
+      font-size: 12px; padding: 5px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg);
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .status-chip.passed { border-color: rgba(16, 185, 129, 0.35); background: var(--green-soft); color: #6ee7b7; }
+    .status-chip.failed { border-color: rgba(239, 68, 68, 0.35); background: var(--red-soft); color: #fca5a5; }
+    .status-chip.skipped { border-color: rgba(245, 158, 11, 0.35); background: var(--amber-soft); color: #fcd34d; }
+
+    /* Sub-tabs */
+    .subtabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); padding: 0 14px; background: var(--surface); }
+    .subtab {
+      background: transparent; border: none; border-bottom: 2px solid transparent;
+      color: var(--muted); padding: 9px 12px; font-size: 12.5px; font-weight: 500; cursor: pointer;
+    }
+    .subtab:hover { color: var(--text); }
+    .subtab.active { color: var(--text); border-bottom-color: var(--accent); }
+
+    pre.code {
+      margin: 0; padding: 14px 16px; background: var(--bg);
+      font-family: var(--mono); font-size: 12.5px; line-height: 1.55;
+      overflow: auto; max-height: 520px; color: #dbe3f0;
+      border-radius: 8px; border: 1px solid var(--border);
+    }
+
+    /* IP List */
+    .ip-list { max-height: 620px; overflow-y: auto; }
+    .ip-item {
+      padding: 10px 14px; border-bottom: 1px solid var(--border);
+      cursor: pointer; transition: background 0.12s;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .ip-item:hover { background: var(--surface-2); }
+    .ip-item.active { background: var(--accent-soft); border-left: 2px solid var(--accent); }
+    .ip-name { font-family: var(--mono); font-size: 12.5px; font-weight: 600; color: var(--text); }
+    .ip-sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+
+    .tag-list { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tag {
+      font-family: var(--mono); font-size: 11.5px; padding: 2px 8px;
+      border-radius: 6px; background: var(--bg); border: 1px solid var(--border); color: #b8c2d4;
+    }
+
+    .table-wrap { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+    th { background: var(--surface-2); color: var(--muted); font-weight: 500; position: sticky; top: 0; }
+    td { font-family: var(--mono); }
+
+    .empty-state { padding: 48px 20px; text-align: center; color: var(--muted); }
+    .toast {
+      position: fixed; bottom: 18px; right: 20px; z-index: 50;
+      background: var(--surface-2); border: 1px solid var(--border-hi);
+      padding: 8px 14px; border-radius: 8px; font-size: 12.5px; color: var(--text);
+      box-shadow: 0 8px 24px rgba(0,0,0,0.45); display: none;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>RTL-Assistant</span>
+      <span class="badge">Verilog-2001 · Local RAG</span>
+    </div>
+
+    <div class="nav-tabs">
+      <button class="nav-tab active" data-view="workbench">Workbench</button>
+      <button class="nav-tab" data-view="explorer">IP Library <span id="ip-count-badge" class="badge" style="margin-left:4px;">40</span></button>
+    </div>
+
+    <div class="env-bar">
+      <span class="pill" id="pill-ollama"><span class="dot"></span>Ollama</span>
+      <span class="pill" id="pill-eda"><span class="dot"></span>EDA Tools</span>
+      <span class="pill" id="pill-index"><span class="dot"></span>Index: -</span>
+      <button class="btn btn-sm" id="btn-reindex" title="Rebuild local ChromaDB index">Re-index</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- WORKBENCH VIEW -->
+    <section id="view-workbench" class="view active">
+      <div class="grid-2">
+        <!-- Left: Spec Input -->
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Specification</span>
+            <label class="btn btn-sm" style="cursor:pointer;">
+              Upload .txt
+              <input type="file" id="spec-file-input" accept=".txt" hidden />
+            </label>
+          </div>
+          <div class="card-body">
+            <label class="field-label" for="spec-select">Load sample spec</label>
+            <select id="spec-select"></select>
+
+            <label class="field-label mt-12" for="spec-text">Design requirements</label>
+            <textarea id="spec-text" placeholder="Describe your Verilog-2001 module, ports, parameters, and repository IPs to reuse..."></textarea>
+
+            <div class="row mt-12">
+              <div class="seg" id="mode-seg">
+                <button type="button" class="active" data-mode="rag">RAG Draft</button>
+                <button type="button" data-mode="compare">RAG vs Plain</button>
+              </div>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);cursor:pointer;">
+                <input type="checkbox" id="chk-sim" checked /> Run vvp sim
+              </label>
+            </div>
+
+            <div class="row mt-16">
+              <button class="btn" id="btn-retrieve">Preview Retrieval</button>
+              <button class="btn btn-primary spacer" id="btn-generate">Generate Verilog-2001 RTL</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Output -->
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title" id="out-title">Output</span>
+            <div class="row">
+              <button class="btn btn-sm" id="btn-copy-out" disabled>Copy</button>
+              <button class="btn btn-sm" id="btn-dl-rtl" disabled>Download .v</button>
+              <button class="btn btn-sm" id="btn-dl-tb" disabled>Download _tb.v</button>
+            </div>
+          </div>
+
+          <div class="subtabs" id="out-tabs">
+            <button class="subtab active" data-tab="rtl">RTL (.v)</button>
+            <button class="subtab" data-tab="tb">Testbench (_tb.v)</button>
+            <button class="subtab" data-tab="retrieved">Retrieved IPs</button>
+            <button class="subtab" data-tab="report">Report (.md)</button>
+          </div>
+
+          <div class="card-body" id="out-body">
+            <div class="empty-state">
+              Select a sample specification or write your own, then click <strong>Preview Retrieval</strong> or <strong>Generate Verilog-2001 RTL</strong>.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- IP LIBRARY EXPLORER VIEW -->
+    <section id="view-explorer" class="view">
+      <div class="explorer-grid">
+        <!-- Left: IP List -->
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Repository IPs</span>
+            <button class="btn btn-sm" id="btn-verify-all">Verify All</button>
+          </div>
+          <div style="padding:10px 12px;border-bottom:1px solid var(--border);">
+            <input type="text" id="ip-search" placeholder="Filter by name, port, or keyword..." />
+          </div>
+          <div class="ip-list" id="ip-list"></div>
+        </div>
+
+        <!-- Right: IP Detail -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <span class="card-title" id="ip-detail-title">Select an IP</span>
+              <span class="badge" id="ip-detail-file" style="margin-left:8px;">-</span>
+            </div>
+            <div class="row">
+              <button class="btn btn-sm" id="btn-copy-inst" disabled>Copy Instantiation</button>
+              <button class="btn btn-sm btn-primary" id="btn-verify-one" disabled>Run Live Checks</button>
+            </div>
+          </div>
+
+          <div class="card-body" id="ip-detail-body">
+            <div class="empty-state">Choose any module from the left to inspect ports, instantiation template, and run live verification.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const state = {
+      specs: [],
+      ips: [],
+      selectedIp: null,
+      mode: "rag",
+      activeOutTab: "rtl",
+      lastResult: null,
+      lastRetrieval: null,
+    };
+
+    const $ = (sel) => document.querySelector(sel);
+    const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+    function toast(msg) {
+      const el = $("#toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      clearTimeout(el._t);
+      el._t = setTimeout(() => { el.style.display = "none"; }, 2400);
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        headers: { "Content-Type": "application/json" },
+        ...opts,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    // Navigation tabs
+    $$(".nav-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $$(".nav-tab").forEach((b) => b.classList.remove("active"));
+        $$(".view").forEach((v) => v.classList.remove("active"));
+        btn.classList.add("active");
+        $(`#view-${btn.dataset.view}`).classList.add("active");
+      });
+    });
+
+    // Mode toggle
+    $$("#mode-seg button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $$("#mode-seg button").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.mode = btn.dataset.mode;
+      });
+    });
+
+    // Output sub-tabs
+    $$("#out-tabs .subtab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $$("#out-tabs .subtab").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.activeOutTab = btn.dataset.tab;
+        renderOutput();
+      });
+    });
+
+    async function loadStatus() {
+      try {
+        const s = await api("/api/status");
+        const ol = $("#pill-ollama");
+        ol.innerHTML = `<span class="dot ${s.ollama_reachable && s.llm_ready ? "ok" : "warn"}"></span>${s.ollama_reachable ? "Ollama Ready" : "Ollama Offline"}`;
+        const edaOk = s.iverilog && s.vvp && s.verilator && s.yosys;
+        $("#pill-eda").innerHTML = `<span class="dot ${edaOk ? "ok" : "warn"}"></span>EDA ${edaOk ? "4/4" : "Partial"}`;
+        $("#pill-index").innerHTML = `<span class="dot ${s.indexed_modules > 0 ? "ok" : "warn"}"></span>Index: ${s.indexed_modules}/${s.repo_modules}`;
+      } catch (e) {
+        toast("Status check failed: " + e.message);
+      }
+    }
+
+    async function loadSpecs() {
+      const data = await api("/api/specs");
+      state.specs = data.specs || [];
+      const sel = $("#spec-select");
+      sel.innerHTML = state.specs.map((s, i) => `<option value="${i}">${esc(s.name)}</option>`).join("");
+      if (state.specs.length) {
+        $("#spec-text").value = state.specs[0].text;
+      }
+      sel.addEventListener("change", () => {
+        const idx = Number(sel.value);
+        if (state.specs[idx]) $("#spec-text").value = state.specs[idx].text;
+      });
+    }
+
+    $("#spec-file-input").addEventListener("change", async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      $("#spec-text").value = await f.text();
+      toast(`Loaded ${f.name}`);
+    });
+
+    function chip(label, status, detail = "") {
+      const cls = status === "passed" ? "passed" : status === "failed" ? "failed" : "skipped";
+      return `<span class="status-chip ${cls}" title="${esc(detail)}">${esc(label)}: <strong>${esc(status || "n/a")}</strong></span>`;
+    }
+
+    function renderOutput() {
+      const body = $("#out-body");
+      if (!state.lastResult && state.lastRetrieval) {
+        const hits = state.lastRetrieval;
+        body.innerHTML = hits.length
+          ? hits.map((h) => `
+              <div class="card mt-12" style="background:var(--bg);">
+                <div class="card-head">
+                  <span class="ip-name">${esc(h.module)}</span>
+                  <span class="badge">score ${esc(h.score)} · ${esc(h.file)}</span>
+                </div>
+                <div class="card-body">
+                  <div style="color:var(--muted);font-size:12.5px;margin-bottom:8px;">${esc(h.description || "No description")}</div>
+                  <div class="tag-list">${(h.ports || "").split(",").filter(Boolean).map((p) => `<span class="tag">${esc(p.trim())}</span>`).join("")}</div>
+                </div>
+              </div>`).join("")
+          : `<div class="empty-state">No matching repository IPs found (no-match fallback).</div>`;
+        return;
+      }
+
+      if (!state.lastResult) return;
+      const res = state.lastResult.rag || state.lastResult;
+      const syn = res.syntax_report || {};
+      const ver = res.verilator_report || {};
+      const yos = res.yosys_report || {};
+      const sim = res.sim_report || {};
+      const yCells = yos.stats && yos.stats.cells !== undefined ? ` (${yos.stats.cells} cells)` : "";
+
+      const strip = `
+        <div class="status-strip">
+          ${chip("iverilog", syn.status, syn.message)}
+          ${chip("Verilator", ver.status, ver.message)}
+          ${chip("Yosys" + yCells, yos.status, yos.message)}
+          ${chip("vvp Sim", sim.status, sim.message)}
+          <span class="status-chip">Lint Notes: <strong>${(res.lint_findings || []).length}</strong></span>
+        </div>`;
+
+      let content = "";
+      if (state.activeOutTab === "rtl") {
+        content = `<pre class="code">${esc(res.rtl || "// No RTL generated")}</pre>`;
+      } else if (state.activeOutTab === "tb") {
+        content = `<pre class="code">${esc(res.testbench || "// No testbench generated")}</pre>`;
+      } else if (state.activeOutTab === "retrieved") {
+        const hits = res.retrieved || [];
+        content = hits.length
+          ? hits.map((h) => `<div class="status-chip" style="margin:4px;"><strong>${esc(h.module)}</strong> (${esc(h.file)}, score ${esc(h.score)})</div>`).join("")
+          : `<div class="empty-state">No repository IPs reused.</div>`;
+      } else {
+        content = `<pre class="code">${esc(res.markdown_report || "")}</pre>`;
+      }
+      body.innerHTML = strip + content;
+    }
+
+    $("#btn-retrieve").addEventListener("click", async () => {
+      const spec = $("#spec-text").value.trim();
+      if (!spec) return toast("Enter a specification first.");
+      try {
+        const data = await api("/api/retrieve", { method: "POST", body: JSON.stringify({ spec }) });
+        state.lastResult = null;
+        state.lastRetrieval = data.hits || [];
+        $("#out-title").textContent = `Retrieval Preview (${state.lastRetrieval.length} IP matches)`;
+        renderOutput();
+      } catch (e) {
+        toast("Retrieve failed: " + e.message);
+      }
+    });
+
+    $("#btn-generate").addEventListener("click", async () => {
+      const spec = $("#spec-text").value.trim();
+      if (!spec) return toast("Enter a specification first.");
+      const btn = $("#btn-generate");
+      btn.disabled = true;
+      btn.textContent = "Generating...";
+      try {
+        const selIdx = Number($("#spec-select").value || 0);
+        const specName = (state.specs[selIdx] && state.specs[selIdx].stem) || "custom_design";
+        const data = await api("/api/generate", {
+          method: "POST",
+          body: JSON.stringify({ spec, mode: state.mode, run_sim: $("#chk-sim").checked, spec_name: specName }),
+        });
+        state.lastRetrieval = null;
+        state.lastResult = data;
+        $("#out-title").textContent = data.mode === "compare" ? "Generated (RAG vs Plain)" : "Generated RTL (RAG)";
+        $("#btn-copy-out").disabled = false;
+        $("#btn-dl-rtl").disabled = false;
+        $("#btn-dl-tb").disabled = false;
+        renderOutput();
+        toast("Generation complete");
+      } catch (e) {
+        toast("Generation error: " + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Generate Verilog-2001 RTL";
+      }
+    });
+
+    function downloadText(filename, text) {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+      a.download = filename;
+      a.click();
+    }
+
+    $("#btn-copy-out").addEventListener("click", async () => {
+      const res = state.lastResult && (state.lastResult.rag || state.lastResult);
+      if (!res) return;
+      const text = state.activeOutTab === "tb" ? res.testbench : state.activeOutTab === "report" ? res.markdown_report : res.rtl;
+      await navigator.clipboard.writeText(text || "");
+      toast("Copied to clipboard");
+    });
+
+    $("#btn-dl-rtl").addEventListener("click", () => {
+      const res = state.lastResult && (state.lastResult.rag || state.lastResult);
+      if (res) downloadText("design.v", res.rtl || "");
+    });
+
+    $("#btn-dl-tb").addEventListener("click", () => {
+      const res = state.lastResult && (state.lastResult.rag || state.lastResult);
+      if (res) downloadText("design_tb.v", res.testbench || "");
+    });
+
+    $("#btn-reindex").addEventListener("click", async () => {
+      const btn = $("#btn-reindex");
+      btn.disabled = true;
+      btn.textContent = "Indexing...";
+      try {
+        const data = await api("/api/index", { method: "POST", body: JSON.stringify({}) });
+        toast(`Indexed ${data.stats.modules} modules`);
+        await loadStatus();
+      } catch (e) {
+        toast("Index failed (is Ollama running?): " + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Re-index";
+      }
+    });
+
+    // IP Library Explorer
+    async function loadIps() {
+      const data = await api("/api/ips");
+      state.ips = data.modules || [];
+      $("#ip-count-badge").textContent = state.ips.length;
+      renderIpList();
+      if (state.ips.length && !state.selectedIp) selectIp(state.ips[0]);
+    }
+
+    function renderIpList() {
+      const q = $("#ip-search").value.trim().toLowerCase();
+      const filtered = state.ips.filter((m) =>
+        !q || `${m.module} ${m.description} ${m.ports.join(" ")}`.toLowerCase().includes(q)
+      );
+      $("#ip-list").innerHTML = filtered.map((m) => `
+        <div class="ip-item ${state.selectedIp && state.selectedIp.module === m.module ? "active" : ""}" data-mod="${esc(m.module)}">
+          <div>
+            <div class="ip-name">${esc(m.module)}</div>
+            <div class="ip-sub">${esc(m.description || m.file)}</div>
+          </div>
+          <span class="badge">${m.ports.length}p</span>
+        </div>`).join("") || `<div class="empty-state">No matching IPs</div>`;
+
+      $$(".ip-item").forEach((el) => {
+        el.addEventListener("click", () => {
+          const found = state.ips.find((m) => m.module === el.dataset.mod);
+          if (found) selectIp(found);
+        });
+      });
+    }
+
+    $("#ip-search").addEventListener("input", renderIpList);
+
+    function selectIp(m, verifyData = null) {
+      state.selectedIp = m;
+      renderIpList();
+      $("#ip-detail-title").textContent = m.module;
+      $("#ip-detail-file").textContent = `${m.file} · ${m.tb_file || "no tb"}`;
+      $("#btn-copy-inst").disabled = false;
+      $("#btn-verify-one").disabled = false;
+
+      const verifyHtml = verifyData ? `
+        <div class="status-strip mt-12">
+          ${chip("iverilog", verifyData.syntax.status, verifyData.syntax.message)}
+          ${chip("Verilator", verifyData.verilator.status, verifyData.verilator.message)}
+          ${chip("Yosys" + (verifyData.yosys.stats?.cells !== undefined ? ` (${verifyData.yosys.stats.cells} cells)` : ""), verifyData.yosys.status, verifyData.yosys.message)}
+          ${chip("vvp Sim", verifyData.sim.status, verifyData.sim.message)}
+        </div>` : "";
+
+      $("#ip-detail-body").innerHTML = `
+        <p style="margin-top:0;color:var(--muted);">${esc(m.description || "Synthesizable Verilog-2001 module.")}</p>
+        ${verifyHtml}
+        <label class="field-label">Parameters</label>
+        <div class="tag-list">${m.parameters.length ? m.parameters.map((p) => `<span class="tag">${esc(p)}</span>`).join("") : `<span class="badge">none</span>`}</div>
+        <label class="field-label mt-12">Ports</label>
+        <div class="tag-list">${m.ports.map((p) => `<span class="tag">${esc(p)}</span>`).join("")}</div>
+        <label class="field-label mt-12">Verilog-2001 Instantiation Template</label>
+        <pre class="code">${esc(m.instantiation)}</pre>
+        <label class="field-label mt-12">Source (${esc(m.file)})</label>
+        <pre class="code">${esc(m.code)}</pre>
+      `;
+    }
+
+    $("#btn-copy-inst").addEventListener("click", async () => {
+      if (!state.selectedIp) return;
+      await navigator.clipboard.writeText(state.selectedIp.instantiation);
+      toast(`Copied ${state.selectedIp.module} instantiation`);
+    });
+
+    $("#btn-verify-one").addEventListener("click", async () => {
+      if (!state.selectedIp) return;
+      const btn = $("#btn-verify-one");
+      btn.disabled = true;
+      btn.textContent = "Verifying...";
+      try {
+        const res = await api("/api/verify-ip", {
+          method: "POST",
+          body: JSON.stringify({ module: state.selectedIp.module }),
+        });
+        selectIp(state.selectedIp, res);
+        toast(`${state.selectedIp.module}: all checks finished`);
+      } catch (e) {
+        toast("Verification error: " + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Run Live Checks";
+      }
+    });
+
+    $("#btn-verify-all").addEventListener("click", async () => {
+      const btn = $("#btn-verify-all");
+      btn.disabled = true;
+      btn.textContent = "Running...";
+      try {
+        const data = await api("/api/verify-all", { method: "POST", body: "{}" });
+        const rows = data.rows || [];
+        $("#ip-detail-title").textContent = `Batch Verification (${rows.length} Modules)`;
+        $("#ip-detail-file").textContent = "iverilog · vvp · verilator";
+        $("#ip-detail-body").innerHTML = `
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Module</th><th>Syntax</th><th>Simulation</th><th>Verilator</th></tr></thead>
+              <tbody>
+                ${rows.map((r) => `<tr><td>${esc(r.module)}</td><td>${esc(r.syntax)}</td><td>${esc(r.sim)}</td><td>${esc(r.verilator)}</td></tr>`).join("")}
+              </tbody>
+            </table>
+          </div>`;
+        toast(`Verified ${rows.length} modules`);
+      } catch (e) {
+        toast("Batch verify failed: " + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Verify All";
+      }
+    });
+
+    // Boot
+    (async () => {
+      await Promise.all([loadStatus(), loadSpecs(), loadIps()]);
+    })();
+  </script>
+</body>
+</html>
