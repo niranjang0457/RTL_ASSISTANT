@@ -1,6 +1,7 @@
 """Command-line interface for RTL-Assistant."""
 
 import argparse
+import json
 from pathlib import Path
 import sys
 
@@ -10,6 +11,7 @@ from rtl_agent import (
     check_environment,
     generate_rtl,
     lint_rtl,
+    retrieve,
     save_outputs,
     simulate_rtl,
     syntax_check,
@@ -72,7 +74,49 @@ def _cmd_verify_repo(run_yosys: bool = False, run_verilator: bool = False) -> in
         print(
             f"- {name:<20} | syntax={syn['status']:<7} | sim={sim_status:<7} | lint_notes={len(lints)}{extra}"
         )
+    passed_count = len(modules) - failures
+    print(f"Summary: {passed_count}/{len(modules)} modules passed all requested checks.")
     return 1 if failures else 0
+
+
+def _cmd_list_ips(as_json: bool = False) -> int:
+    modules = scan_repo()
+    if as_json:
+        summary = [
+            {
+                "module": m["module"],
+                "file": m["file"],
+                "tb_file": m["tb_file"],
+                "parameters": m["parameters"],
+                "ports": m["ports"],
+                "submodules": m["submodules"],
+                "description": m["description"],
+            }
+            for m in modules
+        ]
+        print(json.dumps(summary, indent=2))
+        return 0
+
+    print(f"Sample Repository IP Catalog ({len(modules)} modules)")
+    print("=" * 72)
+    for m in modules:
+        subs = f" | deps={m['submodules']}" if m.get("submodules") else ""
+        print(f"- {m['module']:<20} ({m['file']:<22}) | params={m['parameters'] or 'none'}{subs}")
+    return 0
+
+
+def _cmd_retrieve(spec_path: Path, top_k: int) -> int:
+    if not spec_path.is_file():
+        print(f"Specification file not found: {spec_path}", file=sys.stderr)
+        return 1
+    spec_text = spec_path.read_text(encoding="utf-8")
+    hits = retrieve(spec_text, top_k=top_k)
+    print(f"Retrieved {len(hits)} module(s) for {spec_path.name}:")
+    for hit in hits:
+        print(
+            f"- {hit['module']:<20} | score={hit['score']:<6} | file={hit['file']} | ports={hit['ports']}"
+        )
+    return 0
 
 
 def _cmd_index(include_tb: bool) -> int:
@@ -115,6 +159,13 @@ def main() -> int:
     idx_p = sub.add_parser("index", help="Build local ChromaDB index from sample_repo.")
     idx_p.add_argument("--include-tb", action="store_true", help="Also index testbenches.")
 
+    list_p = sub.add_parser("list-ips", help="List all IP modules in sample_repo.")
+    list_p.add_argument("--json", action="store_true", help="Output catalog as JSON.")
+
+    ret_p = sub.add_parser("retrieve", help="Preview RAG/lexical IP retrieval for a specification.")
+    ret_p.add_argument("--spec", type=Path, required=True, help="Path to specification .txt file.")
+    ret_p.add_argument("--top-k", type=int, default=config.TOP_K, help="Number of top IPs to retrieve.")
+
     gen_p = sub.add_parser("generate", help="Draft Verilog-2001 RTL from a specification file.")
     gen_p.add_argument("--spec", type=Path, required=True, help="Path to specification .txt file.")
     gen_p.add_argument("--no-rag", action="store_true", help="Disable RAG retrieval (Plain AI baseline).")
@@ -128,6 +179,10 @@ def main() -> int:
         return _cmd_verify_repo(run_yosys=args.yosys, run_verilator=args.verilator)
     if args.command == "index":
         return _cmd_index(include_tb=args.include_tb)
+    if args.command == "list-ips":
+        return _cmd_list_ips(as_json=args.json)
+    if args.command == "retrieve":
+        return _cmd_retrieve(spec_path=args.spec, top_k=args.top_k)
     if args.command == "generate":
         return _cmd_generate(
             spec_path=args.spec,

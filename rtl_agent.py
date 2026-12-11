@@ -131,6 +131,11 @@ def check_environment() -> dict[str, Any]:
     return status
 
 
+def _ensure_trailing_newline(text: str) -> str:
+    """Ensure source text ends with a newline so POSIX-strict tools (e.g. Verilator) do not warn."""
+    return text if text.endswith("\n") else f"{text}\n"
+
+
 def _lexical_retrieve(spec_text: str, top_k: int) -> list[dict[str, Any]]:
     """Fallback lexical retrieval over `sample_repo` when ChromaDB/Ollama is unavailable."""
     tokens = {tok.lower() for tok in re.findall(r"[A-Za-z0-9_]{3,}", spec_text)}
@@ -142,18 +147,26 @@ def _lexical_retrieve(spec_text: str, top_k: int) -> list[dict[str, Any]]:
         if re.search(rf"\b{re.escape(mod_name)}\b", spec_text):
             score = 1.0
         else:
-            haystack = f"{mod_name} {mod['description']} {mod['ports']} {mod['parameters']}".lower()
-            hay_tokens = set(re.findall(r"[A-Za-z0-9_]{3,}", haystack))
+            name_tokens = set(re.findall(r"[A-Za-z0-9_]{3,}", mod_name.lower()))
+            desc_tokens = set(re.findall(r"[A-Za-z0-9_]{3,}", mod["description"].lower()))
+            port_tokens = set(re.findall(r"[A-Za-z0-9_]{3,}", f"{mod['ports']} {mod['parameters']}".lower()))
+            hay_tokens = name_tokens | desc_tokens | port_tokens
             overlap = len(tokens & hay_tokens)
             if overlap == 0:
                 continue
-            score = round(min(0.95, overlap / max(4, len(hay_tokens) * 0.5)), 4)
+            weighted = (
+                2.0 * len(tokens & name_tokens)
+                + 1.5 * len(tokens & desc_tokens)
+                + 0.75 * len(tokens & port_tokens)
+            )
+            score = round(min(0.95, weighted / max(4.0, len(hay_tokens) * 0.45)), 4)
         scored.append(
             {
                 "file": mod["file"],
                 "module": mod_name,
                 "ports": mod["ports"],
                 "parameters": mod["parameters"],
+                "submodules": mod.get("submodules", ""),
                 "description": mod["description"],
                 "code": mod["code"],
                 "score": score,
@@ -161,6 +174,27 @@ def _lexical_retrieve(spec_text: str, top_k: int) -> list[dict[str, Any]]:
         )
     scored.sort(key=lambda item: item["score"], reverse=True)
     return scored[:top_k]
+
+
+def _expand_submodule_dependencies(
+    selected: list[dict[str, Any]],
+    catalog_by_name: dict[str, dict[str, Any]],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Append direct submodule dependencies of retrieved IPs if capacity remains."""
+    seen = {item["module"] for item in selected}
+    expanded = list(selected)
+    for item in selected:
+        subs_raw = item.get("submodules", "")
+        for sub_name in [s.strip() for s in subs_raw.split(",") if s.strip()]:
+            if len(expanded) >= limit:
+                return expanded
+            if sub_name not in seen and sub_name in catalog_by_name:
+                dep = dict(catalog_by_name[sub_name])
+                dep["score"] = round(min(item["score"], 0.75), 4)
+                expanded.append(dep)
+                seen.add(sub_name)
+    return expanded
 
 
 def retrieve(spec_text: str, top_k: int = config.TOP_K) -> list[dict[str, Any]]:
@@ -175,7 +209,8 @@ def retrieve(spec_text: str, top_k: int = config.TOP_K) -> list[dict[str, Any]]:
     if total_docs == 0:
         return _lexical_retrieve(spec_text, top_k=top_k)
 
-    results_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    results_by_mod: dict[tuple[str, str], dict[str, Any]] = {}
+    catalog_by_name: dict[str, dict[str, Any]] = {}
 
     # 1. Exact module-name matching against the specification text.
     all_items = collection.get(include=["documents", "metadatas"])
@@ -185,24 +220,30 @@ def retrieve(spec_text: str, top_k: int = config.TOP_K) -> list[dict[str, Any]]:
         if not meta:
             continue
         mod_name = str(meta.get("module", ""))
+        file_name = str(meta.get("file", ""))
+        entry = {
+            "file": file_name,
+            "module": mod_name,
+            "ports": str(meta.get("ports", "")),
+            "parameters": str(meta.get("parameters", "")),
+            "submodules": str(meta.get("submodules", "")),
+            "description": str(meta.get("description", "")),
+            "code": doc,
+            "score": 1.0,
+        }
+        if mod_name and mod_name not in catalog_by_name:
+            catalog_by_name[mod_name] = entry
         if mod_name and re.search(rf"\b{re.escape(mod_name)}\b", spec_text):
-            key = (str(meta.get("file", "")), mod_name, doc)
-            results_by_key[key] = {
-                "file": str(meta.get("file", "")),
-                "module": mod_name,
-                "ports": str(meta.get("ports", "")),
-                "parameters": str(meta.get("parameters", "")),
-                "description": str(meta.get("description", "")),
-                "code": doc,
-                "score": 1.0,
-            }
+            key = (file_name, mod_name)
+            if key not in results_by_mod:
+                results_by_mod[key] = entry
 
     # 2. Vector similarity search using local Ollama embeddings (fallback to lexical if offline).
     if ollama is not None:
         try:
             ollama_client = ollama.Client(host=config.OLLAMA_HOST)
             query_emb = _embed_text(ollama_client, spec_text)
-            n_results = min(max(1, top_k), total_docs)
+            n_results = min(max(1, top_k * 2), total_docs)
             query_res = collection.query(
                 query_embeddings=[query_emb],
                 n_results=n_results,
@@ -218,25 +259,26 @@ def retrieve(spec_text: str, top_k: int = config.TOP_K) -> list[dict[str, Any]]:
                 mod_name = str(meta.get("module", ""))
                 file_name = str(meta.get("file", ""))
                 sim_score = round(max(0.0, 1.0 - float(dist)), 4)
-                key = (file_name, mod_name, doc)
-                if key not in results_by_key or sim_score > results_by_key[key]["score"]:
-                    results_by_key[key] = {
+                key = (file_name, mod_name)
+                if key not in results_by_mod or sim_score > results_by_mod[key]["score"]:
+                    results_by_mod[key] = {
                         "file": file_name,
                         "module": mod_name,
                         "ports": str(meta.get("ports", "")),
                         "parameters": str(meta.get("parameters", "")),
+                        "submodules": str(meta.get("submodules", "")),
                         "description": str(meta.get("description", "")),
                         "code": doc,
                         "score": sim_score,
                     }
         except RuntimeError:
             for item in _lexical_retrieve(spec_text, top_k=top_k):
-                key = (item["file"], item["module"], item["code"])
-                if key not in results_by_key:
-                    results_by_key[key] = item
+                key = (item["file"], item["module"])
+                if key not in results_by_mod:
+                    results_by_mod[key] = item
 
-    ranked = sorted(results_by_key.values(), key=lambda item: item["score"], reverse=True)
-    return ranked[:top_k]
+    ranked = sorted(results_by_mod.values(), key=lambda item: item["score"], reverse=True)[:top_k]
+    return _expand_submodule_dependencies(ranked, catalog_by_name, limit=top_k + 2)
 
 
 def _extract_always_blocks(cleaned_rtl: str) -> list[tuple[str, str]]:
@@ -299,6 +341,18 @@ def lint_rtl(rtl: str) -> list[str]:
                 f"Explicit combinational sensitivity list `@({sens.strip()})` detected (prefer `always @(*)` to avoid latch/mismatch bugs)."
             )
 
+    if len(re.findall(r"\bmodule\b", cleaned)) != len(re.findall(r"\bendmodule\b", cleaned)):
+        findings.append("Unbalanced `module` / `endmodule` count detected.")
+
+    if re.search(r"\binitial\b", cleaned):
+        findings.append("Non-synthesizable `initial` block detected in RTL module.")
+
+    if re.search(r"(?:^|[^\w$'])#\s*\d+", cleaned, re.MULTILINE):
+        findings.append("Time-delay `#` statement detected in RTL (non-synthesizable outside testbenches).")
+
+    if re.search(r"\$(?:display|monitor|finish|stop)\b", cleaned):
+        findings.append("Simulation system task (`$display`/`$finish`/`$stop`) detected in RTL.")
+
     # Deduplicate while preserving order
     return list(dict.fromkeys(findings))
 
@@ -340,7 +394,7 @@ def verilator_lint(rtl: str) -> dict[str, Any]:
         summary = extract_rtl_summary(rtl)
         fname = f"{summary['top_module'] or 'design'}.v"
         rtl_file = tmp_path / fname
-        rtl_file.write_text(rtl, encoding="utf-8")
+        rtl_file.write_text(_ensure_trailing_newline(rtl), encoding="utf-8")
         cmd = [
             verilator_bin,
             "--lint-only",
@@ -377,9 +431,11 @@ def _parse_yosys_stats(output: str) -> dict[str, int]:
         int(m.group(1))
         for m in re.finditer(r"^\s*\$_?(?:DFF|SDFF|ADFF|DFFE|DLATCH)[^\s]*\s+(\d+)\s*$", output, re.MULTILINE)
     )
+    cells = int(cells_m.group(1)) if cells_m else 0
     return {
-        "cells": int(cells_m.group(1)) if cells_m else 0,
+        "cells": cells,
         "flip_flops": dff_count,
+        "comb_cells": max(0, cells - dff_count),
         "wires": int(wires_m.group(1)) if wires_m else 0,
     }
 
@@ -409,7 +465,7 @@ def yosys_synth_check(rtl: str) -> dict[str, Any]:
         summary = extract_rtl_summary(rtl)
         top_mod = summary["top_module"]
         rtl_file = tmp_path / f"{top_mod or 'design'}.v"
-        rtl_file.write_text(rtl, encoding="utf-8")
+        rtl_file.write_text(_ensure_trailing_newline(rtl), encoding="utf-8")
         repo_cmds: list[str] = []
         if Path(config.REPO_DIR).is_dir():
             for v_path in sorted(Path(config.REPO_DIR).glob("*.v")):
@@ -472,12 +528,12 @@ def syntax_check(rtl: str, tb: str) -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_path = Path(tmpdir)
         rtl_file = tmp_path / "design.v"
-        rtl_file.write_text(rtl, encoding="utf-8")
+        rtl_file.write_text(_ensure_trailing_newline(rtl), encoding="utf-8")
         files_to_compile = [str(rtl_file)]
 
         if tb.strip():
             tb_file = tmp_path / "design_tb.v"
-            tb_file.write_text(tb, encoding="utf-8")
+            tb_file.write_text(_ensure_trailing_newline(tb), encoding="utf-8")
             files_to_compile.append(str(tb_file))
 
         out_vvp = tmp_path / "sim.vvp"
@@ -580,8 +636,8 @@ def simulate_rtl(rtl: str, tb: str, timeout_sec: int = 10, dump_vcd: bool = Fals
         out_vvp = tmp_path / "sim.vvp"
         vcd_file = tmp_path / "wave.vcd"
         tb_to_write = _inject_vcd_dump(tb, vcd_file) if dump_vcd else tb
-        rtl_file.write_text(rtl, encoding="utf-8")
-        tb_file.write_text(tb_to_write, encoding="utf-8")
+        rtl_file.write_text(_ensure_trailing_newline(rtl), encoding="utf-8")
+        tb_file.write_text(_ensure_trailing_newline(tb_to_write), encoding="utf-8")
 
         compile_cmd = [iverilog_bin, "-g2001", "-Wall", "-o", str(out_vvp)]
         if Path(config.REPO_DIR).is_dir():
@@ -750,30 +806,18 @@ def _build_prompt(
     )
 
 
-def save_outputs(prefix: str, result: dict[str, Any], output_dir: Path = config.OUTPUT_DIR) -> dict[str, Path]:
-    """Save generated RTL, testbench, and summary report to `output_dir`."""
-    out_path = Path(output_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
-    safe_prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", prefix).strip("_") or "draft"
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    base = f"{safe_prefix}_{stamp}"
-
-    rtl_path = out_path / f"{base}.v"
-    tb_path = out_path / f"{base}_tb.v"
-    md_path = out_path / f"{base}_report.md"
-
-    rtl_path.write_text(result.get("rtl", ""), encoding="utf-8")
-    tb_path.write_text(result.get("testbench", ""), encoding="utf-8")
-
+def build_markdown_report(title: str, result: dict[str, Any]) -> str:
+    """Build a complete Markdown verification & generation report."""
     syntax_rep = result.get("syntax_report", {})
     sim_rep = result.get("sim_report", {})
     verilator_rep = result.get("verilator_report", {})
     yosys_rep = result.get("yosys_report", {})
     lint_items = result.get("lint_findings", [])
     retrieved = result.get("retrieved", [])
+    warnings = result.get("warnings", [])
 
     md_lines = [
-        f"# RTL-Assistant Draft Report ({base})",
+        f"# RTL-Assistant Draft Report ({title})",
         "",
         f"> **Disclaimer:** {DRAFT_WARNING}",
         "",
@@ -807,6 +851,9 @@ def save_outputs(prefix: str, result: dict[str, Any], output_dir: Path = config.
             "## Static Lint Notes",
             *(f"- {note}" for note in (lint_items or ["None"])),
             "",
+            "## Warnings",
+            *(f"- {w}" for w in (warnings or ["None"])),
+            "",
             "## Generated RTL",
             "```verilog",
             result.get("rtl", ""),
@@ -818,7 +865,24 @@ def save_outputs(prefix: str, result: dict[str, Any], output_dir: Path = config.
             "```",
         ]
     )
-    md_path.write_text("\n".join(md_lines), encoding="utf-8")
+    return "\n".join(md_lines)
+
+
+def save_outputs(prefix: str, result: dict[str, Any], output_dir: Path = config.OUTPUT_DIR) -> dict[str, Path]:
+    """Save generated RTL, testbench, and summary report to `output_dir`."""
+    out_path = Path(output_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    safe_prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", prefix).strip("_") or "draft"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    base = f"{safe_prefix}_{stamp}"
+
+    rtl_path = out_path / f"{base}.v"
+    tb_path = out_path / f"{base}_tb.v"
+    md_path = out_path / f"{base}_report.md"
+
+    rtl_path.write_text(result.get("rtl", ""), encoding="utf-8")
+    tb_path.write_text(result.get("testbench", ""), encoding="utf-8")
+    md_path.write_text(build_markdown_report(base, result), encoding="utf-8")
     return {"rtl": rtl_path, "tb": tb_path, "report": md_path}
 
 

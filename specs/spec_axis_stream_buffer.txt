@@ -1,0 +1,29 @@
+SPECIFICATION: axis_stream_buffer (Synthetic Public Demo)
+============================================================
+
+1. Overview
+Design a synthesizable Verilog-2001 module named `axis_stream_buffer` that
+combines `axi_stream_fifo` and `axis_pipeline_stage` to buffer and register
+AXI4-Stream packets with full `tvalid`/`tready`/`tdata`/`tlast` backpressure.
+
+2. Parameters
+- DATA_WIDTH : Integer, default 8
+- FIFO_DEPTH : Integer, default 16
+
+3. Port Table
+| Port Name  | Direction | Width      | Description                   |
+|------------|-----------|------------|-------------------------------|
+| i_clk      | input     | 1          | System clock                  |
+| i_rst_n    | input     | 1          | Active-low asynchronous reset |
+| i_s_tvalid | input     | 1          | Upstream valid                |
+| o_s_tready | output    | 1          | Upstream ready                |
+| i_s_tdata  | input     | DATA_WIDTH | Upstream payload              |
+| i_s_tlast  | input     | 1          | Upstream end-of-packet flag   |
+| o_m_tvalid | output    | 1          | Downstream valid              |
+| i_m_tready | input     | 1          | Downstream ready              |
+| o_m_tdata  | output    | DATA_WIDTH | Downstream payload            |
+| o_m_tlast  | output    | 1          | Downstream end-of-packet flag |
+
+4. Required Coding Style
+- Pure Verilog-2001 only (`iverilog -g2001`).
+- Active-low asynchronous reset `i_rst_n`, `i_`/`o_` port prefixes, named port connections.

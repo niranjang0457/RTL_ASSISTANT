@@ -1,0 +1,29 @@
+SPECIFICATION: dsp_sensor_filter (Synthetic Public Demo)
+===========================================================
+
+1. Overview
+Design a synthesizable Verilog-2001 module named `dsp_sensor_filter` that
+debounces a sensor trigger button (`debouncer`), smooths 16-bit ADC samples
+using `moving_avg_filter`, and supervises sample arrival with `watchdog_timer`.
+
+2. Parameters
+- DATA_WIDTH     : Integer, default 16
+- WINDOW_LOG2    : Integer, default 2
+- DEBOUNCE_CYCLES: Integer, default 4
+- WDT_TIMEOUT    : Integer, default 1000
+
+3. Port Table
+| Port Name      | Direction | Width      | Description                        |
+|----------------|-----------|------------|------------------------------------|
+| i_clk          | input     | 1          | System clock                       |
+| i_rst_n        | input     | 1          | Active-low asynchronous reset      |
+| i_trig_btn     | input     | 1          | Raw mechanical trigger input       |
+| i_sample_valid | input     | 1          | ADC sample strobe                  |
+| i_sample_data  | input     | DATA_WIDTH | 16-bit ADC sample                  |
+| o_avg_valid    | output    | 1          | Filtered sample valid strobe       |
+| o_avg_data     | output    | DATA_WIDTH | Moving-average filtered output     |
+| o_wdt_timeout  | output    | 1          | Watchdog timeout alarm             |
+
+4. Required Coding Style
+- Pure Verilog-2001 only (`iverilog -g2001`).
+- Active-low asynchronous reset `i_rst_n`, `i_`/`o_` port prefixes, named port connections.

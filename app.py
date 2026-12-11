@@ -9,10 +9,11 @@ from pypdf import PdfReader
 from config import EMBED_MODEL, LLM_MODEL, OLLAMA_HOST, REPO_DIR, SPECS_DIR, TEMPERATURE, TOP_K
 from indexer import build_index, scan_repo
 from rtl_agent import (
+    build_markdown_report,
     check_environment,
     generate_rtl,
     get_catalog,
-    retrieve,  # noqa: F401
+    retrieve,
     save_outputs,
     simulate_rtl,
     syntax_check,
@@ -44,37 +45,6 @@ def _list_sample_specs() -> list[Path]:
     if not SPECS_DIR.is_dir():
         return []
     return sorted(p for p in SPECS_DIR.glob("*.txt") if p.is_file())
-
-
-def _build_markdown_report(title: str, result: dict) -> str:
-    """Build a downloadable Markdown summary report."""
-    report = result.get("syntax_report", {})
-    sim_rep = result.get("sim_report", {})
-    lint_items = result.get("lint_findings", [])
-    warnings = "\n".join(f"- {w}" for w in result.get("warnings", []))
-    lint_lines = "\n".join(f"- {item}" for item in lint_items) if lint_items else "- None"
-    retrieved_lines = "\n".join(
-        f"- `{r['module']}` (`{r['file']}`, score `{r['score']}`)"
-        for r in result.get("retrieved", [])
-    ) or "- None"
-
-    return (
-        f"# RTL-Assistant Draft Report ({title})\n\n"
-        f"> **Disclaimer:** Draft RTL only: must be reviewed, simulated, and verified by an RTL engineer before use.\n\n"
-        f"## Retrieved Modules\n{retrieved_lines}\n\n"
-        f"## Syntax Check (`iverilog -g2001`)\n"
-        f"- **Status:** `{report.get('status', 'unknown')}`\n"
-        f"- **Message:** {report.get('message', '')}\n\n"
-        f"```\n{report.get('output', '')}\n```\n\n"
-        f"## Simulation Check (`vvp`)\n"
-        f"- **Status:** `{sim_rep.get('status', 'skipped')}`\n"
-        f"- **Message:** {sim_rep.get('message', '')}\n\n"
-        f"```\n{sim_rep.get('output', '')}\n```\n\n"
-        f"## Static Lint Notes\n{lint_lines}\n\n"
-        f"## Warnings\n{warnings}\n\n"
-        f"## Generated RTL\n```verilog\n{result.get('rtl', '')}\n```\n\n"
-        f"## Generated Testbench\n```verilog\n{result.get('testbench', '')}\n```\n"
-    )
 
 
 def _count_reused_modules(result: dict) -> list[str]:
@@ -210,7 +180,7 @@ def _render_result_tab(tab_label: str, result: dict, show_rag_details: bool) -> 
     with col3:
         st.download_button(
             label="Download Report (.md)",
-            data=_build_markdown_report(tab_label, result),
+            data=build_markdown_report(tab_label, result),
             file_name=f"report_{tab_label}.md",
             mime="text/markdown",
             key=f"dl_md_{tab_label}",
@@ -292,45 +262,84 @@ def main() -> None:
         if not repo_mods:
             st.info(f"No Verilog modules found in `{REPO_DIR}`.")
         else:
-            mod_names = [m["module"] for m in repo_mods]
-            selected_name = st.selectbox("Select IP Module", mod_names)
-            selected_mod = next(m for m in repo_mods if m["module"] == selected_name)
+            exp_col1, exp_col2 = st.columns([2, 1])
+            with exp_col1:
+                ip_filter = st.text_input("Filter IPs by name, port, or description", placeholder="e.g. axi, uart, fifo, crc")
+            with exp_col2:
+                st.write("")
+                st.write("")
+                run_batch = st.button("Verify All Repo IPs (Batch)", use_container_width=True)
 
-            st.markdown(f"**File:** `{selected_mod['file']}` | **Testbench:** `{selected_mod['tb_file'] or 'None'}`")
-            if selected_mod.get("description"):
-                st.info(selected_mod["description"])
-            st.write(f"**Parameters:** `{selected_mod['parameters'] or 'none'}`")
-            st.write(f"**Ports:** `{selected_mod['ports'] or 'none'}`")
-
-            if st.button("Run Live Verification (iverilog + vvp + Verilator + Yosys)", key="verify_ip_btn"):
-                rtl_src = selected_mod["code"]
-                tb_src = (
-                    (REPO_DIR / selected_mod["tb_file"]).read_text(encoding="utf-8")
-                    if selected_mod["tb_file"]
-                    else ""
-                )
-                c1, c2 = st.columns(2)
-                with c1:
-                    _render_status_card("iverilog -g2001", syntax_check(rtl_src, tb_src))
-                    _render_status_card("Verilator Lint", verilator_lint(rtl_src))
-                with c2:
-                    sim_live = simulate_rtl(rtl_src, tb_src, dump_vcd=True)
-                    _render_status_card("vvp Simulation", sim_live)
-                    if sim_live.get("vcd_data"):
-                        st.download_button(
-                            label="Download IP Waveform (.vcd)",
-                            data=sim_live["vcd_data"],
-                            file_name=f"{selected_name}.vcd",
-                            mime="text/plain",
-                            key=f"dl_ip_vcd_{selected_name}",
+            if run_batch:
+                batch_rows = []
+                with st.spinner(f"Compiling & simulating {len(repo_mods)} IPs..."):
+                    for m in repo_mods:
+                        rtl_s = m["code"]
+                        tb_s = (REPO_DIR / m["tb_file"]).read_text(encoding="utf-8") if m["tb_file"] else ""
+                        syn_r = syntax_check(rtl_s, "")
+                        sim_r = simulate_rtl(rtl_s, tb_s) if tb_s else {"status": "no-tb"}
+                        batch_rows.append(
+                            {
+                                "Module": m["module"],
+                                "File": m["file"],
+                                "Submodules": m.get("submodules") or "-",
+                                "Syntax": syn_r["status"],
+                                "Simulation": sim_r["status"],
+                            }
                         )
-                    _render_status_card("Yosys Synthesis", yosys_synth_check(rtl_src))
+                st.dataframe(batch_rows, use_container_width=True, hide_index=True)
 
-            with st.expander("View Module RTL Source", expanded=True):
-                st.code(selected_mod["code"], language="verilog")
-            if selected_mod["tb_file"]:
-                with st.expander("View Self-Checking Testbench"):
-                    st.code((REPO_DIR / selected_mod["tb_file"]).read_text(encoding="utf-8"), language="verilog")
+            filtered_mods = [
+                m
+                for m in repo_mods
+                if not ip_filter.strip()
+                or ip_filter.strip().lower()
+                in f"{m['module']} {m['description']} {m['ports']} {m.get('submodules', '')}".lower()
+            ]
+            if not filtered_mods:
+                st.warning("No IPs match that filter.")
+            else:
+                mod_names = [m["module"] for m in filtered_mods]
+                selected_name = st.selectbox(f"Select IP Module ({len(filtered_mods)} shown)", mod_names)
+                selected_mod = next(m for m in filtered_mods if m["module"] == selected_name)
+
+                st.markdown(f"**File:** `{selected_mod['file']}` | **Testbench:** `{selected_mod['tb_file'] or 'None'}`")
+                if selected_mod.get("description"):
+                    st.info(selected_mod["description"])
+                st.write(f"**Parameters:** `{selected_mod['parameters'] or 'none'}`")
+                st.write(f"**Ports:** `{selected_mod['ports'] or 'none'}`")
+                if selected_mod.get("submodules"):
+                    st.write(f"**Submodules:** `{selected_mod['submodules']}`")
+
+                if st.button("Run Live Verification (iverilog + vvp + Verilator + Yosys)", key="verify_ip_btn"):
+                    rtl_src = selected_mod["code"]
+                    tb_src = (
+                        (REPO_DIR / selected_mod["tb_file"]).read_text(encoding="utf-8")
+                        if selected_mod["tb_file"]
+                        else ""
+                    )
+                    c1, c2 = st.columns(2)
+                    with c1:
+                        _render_status_card("iverilog -g2001", syntax_check(rtl_src, tb_src))
+                        _render_status_card("Verilator Lint", verilator_lint(rtl_src))
+                    with c2:
+                        sim_live = simulate_rtl(rtl_src, tb_src, dump_vcd=True)
+                        _render_status_card("vvp Simulation", sim_live)
+                        if sim_live.get("vcd_data"):
+                            st.download_button(
+                                label="Download IP Waveform (.vcd)",
+                                data=sim_live["vcd_data"],
+                                file_name=f"{selected_name}.vcd",
+                                mime="text/plain",
+                                key=f"dl_ip_vcd_{selected_name}",
+                            )
+                        _render_status_card("Yosys Synthesis", yosys_synth_check(rtl_src))
+
+                with st.expander("View Module RTL Source", expanded=True):
+                    st.code(selected_mod["code"], language="verilog")
+                if selected_mod["tb_file"]:
+                    with st.expander("View Self-Checking Testbench"):
+                        st.code((REPO_DIR / selected_mod["tb_file"]).read_text(encoding="utf-8"), language="verilog")
 
     with workbench_tab:
         st.subheader("1. Load or Enter Specification")
@@ -369,7 +378,27 @@ def main() -> None:
         )
 
         btn_label = "Generate RTL (RAG vs Plain AI)" if compare_plain else "Generate RTL (RAG Only)"
-        if st.button(btn_label, type="primary"):
+        act_col1, act_col2 = st.columns([2, 1])
+        with act_col1:
+            gen_clicked = st.button(btn_label, type="primary", use_container_width=True)
+        with act_col2:
+            preview_clicked = st.button("Preview Retrieved IPs", use_container_width=True)
+
+        if preview_clicked:
+            if not spec_input.strip():
+                st.error("Specification is empty. Please enter or load a specification first.")
+            else:
+                hits = retrieve(spec_input, top_k=top_k)
+                if not hits:
+                    st.info("No matching repository IPs found for this specification.")
+                else:
+                    st.subheader(f"Retrieval Preview ({len(hits)} matches)")
+                    for hit in hits:
+                        st.markdown(
+                            f"- **{hit['module']}** (`{hit['file']}`) — score: `{hit['score']}` | ports: `{hit['ports']}`"
+                        )
+
+        if gen_clicked:
             if not spec_input.strip():
                 st.error("Specification is empty. Please enter or load a specification first.")
             else:

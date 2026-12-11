@@ -22,8 +22,10 @@ from indexer import (
     scan_repo,
 )
 from rtl_agent import (
+    _expand_submodule_dependencies,
     _lexical_retrieve,
     _parse_rtl_and_tb,
+    build_markdown_report,
     extract_rtl_summary,
     lint_rtl,
     save_outputs,
@@ -126,8 +128,44 @@ class AgentHelpersTests(unittest.TestCase):
 
     def test_scan_repo_discovers_all_modules(self) -> None:
         mods = scan_repo()
-        self.assertGreaterEqual(len(mods), 25)
+        self.assertGreaterEqual(len(mods), 31)
         self.assertTrue(all(m["tb_file"] for m in mods))
+
+    def test_lint_rtl_flags_nonsynthesizable_constructs(self) -> None:
+        bad_rtl = """
+        module non_synth(input wire i_clk, input wire i_rst_n, output reg o_q);
+            initial o_q = 1'b0;
+            always @(posedge i_clk or negedge i_rst_n) begin
+                if (!i_rst_n) o_q <= 1'b0;
+                else begin
+                    #5 o_q <= 1'b1;
+                    $display("tick");
+                end
+            end
+        """
+        findings = lint_rtl(bad_rtl)
+        self.assertTrue(any("Unbalanced" in f for f in findings))
+        self.assertTrue(any("`initial`" in f for f in findings))
+        self.assertTrue(any("Time-delay" in f for f in findings))
+        self.assertTrue(any("Simulation system task" in f for f in findings))
+
+    def test_expand_submodule_dependencies_and_markdown_report(self) -> None:
+        selected = [{"module": "axi_stream_fifo", "file": "axi_stream_fifo.v", "submodules": "fifo_sync", "score": 1.0}]
+        catalog = {
+            "fifo_sync": {"module": "fifo_sync", "file": "fifo_sync.v", "submodules": "", "score": 0.5}
+        }
+        expanded = _expand_submodule_dependencies(selected, catalog, limit=4)
+        self.assertEqual([m["module"] for m in expanded], ["axi_stream_fifo", "fifo_sync"])
+
+        md = build_markdown_report("demo", {
+            "rtl": "module m; endmodule\n",
+            "testbench": "module m_tb; endmodule\n",
+            "syntax_report": {"status": "passed", "message": "ok"},
+            "verilator_report": {"status": "passed", "message": "clean"},
+            "yosys_report": {"status": "passed", "message": "ok"},
+        })
+        self.assertIn("Verilator Lint", md)
+        self.assertIn("Yosys Synthesis Check", md)
 
     def test_save_outputs(self) -> None:
         result = {
@@ -149,7 +187,7 @@ class AgentHelpersTests(unittest.TestCase):
 class SampleRepoRtlTests(unittest.TestCase):
     def test_all_sample_modules_compile_cleanly(self) -> None:
         v_files = sorted(config.REPO_DIR.glob("*.v"))
-        self.assertGreaterEqual(len(v_files), 25)
+        self.assertGreaterEqual(len(v_files), 31)
         for v_file in v_files:
             with self.subTest(module=v_file.name):
                 res = syntax_check(v_file.read_text(encoding="utf-8"), "")
@@ -158,7 +196,7 @@ class SampleRepoRtlTests(unittest.TestCase):
     def test_all_sample_testbenches_simulate_pass(self) -> None:
         tb_dir = config.REPO_DIR / "tb"
         tb_files = sorted(tb_dir.glob("*_tb.v"))
-        self.assertGreaterEqual(len(tb_files), 25)
+        self.assertGreaterEqual(len(tb_files), 31)
         for tb_file in tb_files:
             mod_name = tb_file.stem.removesuffix("_tb") + ".v"
             rtl_file = config.REPO_DIR / mod_name
