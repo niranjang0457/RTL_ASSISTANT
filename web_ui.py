@@ -41,6 +41,10 @@ async def homepage(_request):
     return FileResponse(STATIC_DIR / "index.html")
 
 
+async def bel_logo(_request):
+    return FileResponse(STATIC_DIR / "bel.png", media_type="image/png")
+
+
 async def api_status(_request):
     status, versions = await asyncio.gather(
         asyncio.to_thread(check_environment),
@@ -298,6 +302,7 @@ async def api_extract_spec(request):
 
 routes = [
     Route("/", homepage),
+    Route("/static/bel.png", bel_logo),
     Route("/api/status", api_status),
     Route("/api/specs", api_specs),
     Route("/api/ips", api_ips),
