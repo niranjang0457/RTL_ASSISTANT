@@ -2,6 +2,8 @@
 // Project      : RTL_ASSISTANT_SYNTHETIC_DEMO
 // Author       : Demo
 // Classification: SYNTHETIC PUBLIC DEMO DATA
+// Description  : Parameterizable integer clock divider generating single-cycle
+//                baud enable ticks from CLK_FREQ_HZ and BAUD_RATE.
 // =========================================================================
 
 module baud_gen #(

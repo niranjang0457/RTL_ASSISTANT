@@ -2,6 +2,8 @@
 // Project      : RTL_ASSISTANT_SYNTHETIC_DEMO
 // Author       : Demo
 // Classification: SYNTHETIC PUBLIC DEMO DATA
+// Description  : Synthesizable 32-bit AXI-Lite slave register interface
+//                with independent AW/W handshakes and byte-lane WSTRB support.
 // =========================================================================
 // Supported 32-bit AXI-Lite Register Map (word-aligned offsets):
 //   0x0 : CTRL_REG  (Read/Write)

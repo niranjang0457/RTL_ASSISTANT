@@ -1,0 +1,35 @@
+SPECIFICATION: watchdog_ctrl (Synthetic Public Demo)
+=======================================================
+
+1. Overview
+Design a synthesizable Verilog-2001 system supervisor named `watchdog_ctrl` that
+synchronizes an external heartbeat input (`sync_2ff`), detects rising edges
+(`edge_detector`), and feeds the kick pulse into `watchdog_timer` to monitor
+firmware liveness.
+
+2. Parameters
+- CNT_WIDTH    : Integer, default 32
+- PULSE_CYCLES : Integer, default 4
+
+3. Port Table
+| Port Name         | Direction | Width     | Description                               |
+|-------------------|-----------|-----------|-------------------------------------------|
+| i_clk             | input     | 1         | System clock                              |
+| i_rst_n           | input     | 1         | Active-low asynchronous reset             |
+| i_en              | input     | 1         | Enable watchdog supervision               |
+| i_async_heartbeat | input     | 1         | Asynchronous external heartbeat signal    |
+| i_timeout_val     | input     | CNT_WIDTH | Watchdog timeout threshold                |
+| o_wdt_reset_pulse | output    | 1         | Active-high reset pulse on timeout        |
+| o_expired         | output    | 1         | Sticky expiration status flag             |
+
+4. Functional Behavior
+- Synchronize `i_async_heartbeat` into the `i_clk` domain using `sync_2ff`
+  (`WIDTH=1, STAGES=2`).
+- Feed the synchronized signal into `edge_detector` (`WIDTH=1`) and connect
+  `o_rise_pulse` to `i_kick` of `watchdog_timer`.
+- Propagate `o_wdt_reset_pulse` and `o_expired` to the top-level outputs.
+
+5. Required Coding Style
+- Pure Verilog-2001 only (`iverilog -g2001`).
+- Active-low asynchronous reset `i_rst_n`, `i_`/`o_` ports, and named port
+  connections for `sync_2ff`, `edge_detector`, and `watchdog_timer`.

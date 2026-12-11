@@ -2,6 +2,8 @@
 // Project      : RTL_ASSISTANT_SYNTHETIC_DEMO
 // Author       : Demo
 // Classification: SYNTHETIC PUBLIC DEMO DATA
+// Description  : Synthesizable 8N1 UART transmitter with external baud tick
+//                enable and busy status output.
 // =========================================================================
 
 module uart_tx #(

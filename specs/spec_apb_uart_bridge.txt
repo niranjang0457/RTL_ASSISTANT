@@ -1,0 +1,42 @@
+SPECIFICATION: apb_uart_bridge (Synthetic Public Demo)
+=========================================================
+
+1. Overview
+Design a synthesizable Verilog-2001 peripheral named `apb_uart_bridge` that
+connects an AMBA APB register interface (`apb_slave_regs`) to a buffered UART
+transmitter (`fifo_sync`, `baud_gen`, `uart_tx`) and receiver (`uart_rx`).
+
+2. Parameters
+- CLK_FREQ_HZ : Integer, default 50000000
+- BAUD_RATE   : Integer, default 115200
+- FIFO_DEPTH  : Integer, default 16
+
+3. Port Table
+| Port Name   | Direction | Width | Description                              |
+|-------------|-----------|-------|------------------------------------------|
+| i_clk       | input     | 1     | System clock                             |
+| i_rst_n     | input     | 1     | Active-low asynchronous reset            |
+| i_psel      | input     | 1     | APB slave select                         |
+| i_penable   | input     | 1     | APB enable phase                         |
+| i_pwrite    | input     | 1     | APB write/read indicator                 |
+| i_paddr     | input     | 4     | APB register address                     |
+| i_pwdata    | input     | 32    | APB write data                           |
+| o_prdata    | output    | 32    | APB read data                            |
+| o_pready    | output    | 1     | APB ready signal                         |
+| o_pslverr   | output    | 1     | APB slave error                          |
+| i_rx_serial | input     | 1     | UART serial receive input                |
+| o_tx_serial | output    | 1     | UART serial transmit output (idle-high)  |
+
+4. Functional Behavior
+- Instantiate `apb_slave_regs` to decode CTRL (0x0), STATUS (0x4), TXDATA (0x8),
+  and CFG (0xC).
+- Writing to TXDATA pulses `o_tx_wr_pulse`, pushing `o_tx_data_reg[7:0]` into
+  `fifo_sync` (when not full).
+- Use `baud_gen` for `uart_tx` (1x) and a 16x `baud_gen` instance for `uart_rx`.
+- Expose TX FIFO full/empty, TX busy, and last RX byte + framing error on
+  `i_status_in` of `apb_slave_regs`.
+
+5. Required Coding Style
+- Pure Verilog-2001 only (`iverilog -g2001`).
+- Active-low asynchronous reset `i_rst_n`, `i_`/`o_` ports, `_q`/`_d` registers,
+  `ST_` FSM localparams, and named port connections.

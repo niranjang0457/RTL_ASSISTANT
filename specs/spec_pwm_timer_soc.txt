@@ -1,0 +1,52 @@
+SPECIFICATION: pwm_timer_soc (Synthetic Public Demo)
+=======================================================
+
+1. Overview
+Design a synthesizable Verilog-2001 peripheral subsystem named `pwm_timer_soc`
+that pairs `axi_lite_slave` with `pwm_gen` and `timer_32bit` to provide an
+AXI-Lite controlled PWM output and periodic interrupt timer.
+
+2. Parameters
+- ADDR_WIDTH : Integer, default 4
+- DATA_WIDTH : Integer, default 32
+- CNT_WIDTH  : Integer, default 16
+
+3. Port Table
+| Port Name     | Direction | Width            | Description                         |
+|---------------|-----------|------------------|-------------------------------------|
+| i_clk         | input     | 1                | System clock                        |
+| i_rst_n       | input     | 1                | Active-low asynchronous reset       |
+| i_awaddr      | input     | ADDR_WIDTH       | AXI-Lite write address              |
+| i_awvalid     | input     | 1                | AXI-Lite write address valid        |
+| o_awready     | output    | 1                | AXI-Lite write address ready        |
+| i_wdata       | input     | DATA_WIDTH       | AXI-Lite write data                 |
+| i_wstrb       | input     | DATA_WIDTH/8     | AXI-Lite write byte strobes         |
+| i_wvalid      | input     | 1                | AXI-Lite write data valid           |
+| o_wready      | output    | 1                | AXI-Lite write data ready           |
+| o_bresp       | output    | 2                | AXI-Lite write response             |
+| o_bvalid      | output    | 1                | AXI-Lite write response valid       |
+| i_bready      | input     | 1                | AXI-Lite write response ready       |
+| i_araddr      | input     | ADDR_WIDTH       | AXI-Lite read address               |
+| i_arvalid     | input     | 1                | AXI-Lite read address valid         |
+| o_arready     | output    | 1                | AXI-Lite read address ready         |
+| o_rdata       | output    | DATA_WIDTH       | AXI-Lite read data                  |
+| o_rresp       | output    | 2                | AXI-Lite read response              |
+| o_rvalid      | output    | 1                | AXI-Lite read data valid            |
+| i_rready      | input     | 1                | AXI-Lite read data ready            |
+| i_en          | input     | 1                | Global subsystem enable             |
+| i_pwm_period  | input     | CNT_WIDTH        | PWM period value                    |
+| i_pwm_duty    | input     | CNT_WIDTH        | PWM duty-cycle threshold            |
+| i_reload_val  | input     | 32               | 32-bit timer auto-reload threshold  |
+| o_pwm         | output    | 1                | PWM output waveform                 |
+| o_timer_irq   | output    | 1                | Timer interrupt flag                |
+
+4. Functional Behavior
+- Instantiate `axi_lite_slave` for bus control/status transactions.
+- Instantiate `pwm_gen` driven by `i_en`, `i_pwm_period`, and `i_pwm_duty`.
+- Instantiate `timer_32bit` in auto-reload mode (`i_auto_reload = 1'b1`)
+  driving `o_timer_irq`.
+
+5. Required Coding Style
+- Pure Verilog-2001 only (`iverilog -g2001`).
+- Active-low asynchronous reset `i_rst_n`, `i_`/`o_` ports, and named port
+  connections for `axi_lite_slave`, `pwm_gen`, and `timer_32bit`.

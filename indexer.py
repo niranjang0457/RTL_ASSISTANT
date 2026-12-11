@@ -125,9 +125,64 @@ def _extract_submodules(module_code: str, own_name: str) -> list[str]:
 
 
 def _extract_description(source: str) -> str:
-    """Extract an optional `// Description: ...` header summary."""
-    match = _DESC_LINE_RE.search(source)
-    return match.group(1).strip() if match else ""
+    """Extract an optional multi-line `// Description: ...` header summary."""
+    lines = source.splitlines()
+    for idx, line in enumerate(lines):
+        match = _DESC_LINE_RE.match(line)
+        if match:
+            parts = [match.group(1).strip()]
+            for next_line in lines[idx + 1 :]:
+                stripped = next_line.strip()
+                if not stripped.startswith("//"):
+                    break
+                content = stripped[2:].strip()
+                if not content or set(content) <= {"=", "-", "*"}:
+                    break
+                parts.append(content)
+            return " ".join(parts)
+    return ""
+
+
+def scan_repo(
+    repo_dir: Path = config.REPO_DIR,
+    include_tb: bool = False,
+) -> list[dict[str, Any]]:
+    """Scan `repo_dir` on disk and return parsed module metadata without needing Ollama."""
+    repo_path = Path(repo_dir)
+    if not repo_path.exists() or not repo_path.is_dir():
+        return []
+
+    rtl_files = sorted(
+        p
+        for p in repo_path.rglob("*")
+        if p.is_file()
+        and p.suffix.lower() in {".v", ".sv"}
+        and (include_tb or not _is_testbench_path(p, repo_path))
+    )
+    tb_dir = repo_path / "tb"
+    modules: list[dict[str, Any]] = []
+    for file_path in rtl_files:
+        rel_path = file_path.relative_to(repo_path).as_posix()
+        source = file_path.read_text(encoding="utf-8", errors="replace")
+        file_desc = _extract_description(source)
+        matches = list(_MODULE_BLOCK_RE.finditer(source))
+        blocks = [(m.group(1), m.group(0)) for m in matches] if matches else [(file_path.stem, source)]
+
+        for mod_name, block_code in blocks:
+            tb_candidate = tb_dir / f"{mod_name}_tb.v"
+            modules.append(
+                {
+                    "module": mod_name,
+                    "file": rel_path,
+                    "ports": ", ".join(_extract_ports(block_code)),
+                    "parameters": ", ".join(_extract_parameters(block_code)),
+                    "submodules": ", ".join(_extract_submodules(block_code, mod_name)),
+                    "description": file_desc,
+                    "code": block_code,
+                    "tb_file": tb_candidate.relative_to(repo_path).as_posix() if tb_candidate.is_file() else "",
+                }
+            )
+    return sorted(modules, key=lambda item: item["module"])
 
 
 def _is_testbench_path(file_path: Path, repo_root: Path) -> bool:

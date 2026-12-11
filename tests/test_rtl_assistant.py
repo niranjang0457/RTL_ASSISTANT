@@ -19,13 +19,18 @@ from indexer import (
     _is_testbench_path,
     _split_with_overlap,
     _strip_comments,
+    scan_repo,
 )
 from rtl_agent import (
+    _lexical_retrieve,
     _parse_rtl_and_tb,
+    extract_rtl_summary,
     lint_rtl,
     save_outputs,
     simulate_rtl,
     syntax_check,
+    verilator_lint,
+    yosys_synth_check,
 )
 
 
@@ -80,12 +85,49 @@ class AgentHelpersTests(unittest.TestCase):
         self.assertIn("module b_tb", tb2)
         self.assertTrue(len(warns2) >= 1)
 
-    def test_lint_rtl_flags_systemverilog(self) -> None:
+    def test_lint_rtl_flags_systemverilog_and_blocking_rules(self) -> None:
         sv_code = "module bad(input logic clk); always_ff @(posedge clk) begin end endmodule"
         findings = lint_rtl(sv_code)
         self.assertTrue(any("logic" in f for f in findings))
         self.assertTrue(any("always_ff" in f for f in findings))
         self.assertTrue(any("i_rst_n" in f for f in findings))
+
+        bad_seq_comb = """
+        module mix(input wire i_clk, input wire i_rst_n, input wire a, output reg q, output reg c);
+            always @(posedge i_clk or negedge i_rst_n) begin
+                if (!i_rst_n) q = 1'b0;
+                else q = a;
+            end
+            always @(*) begin
+                c <= a;
+            end
+        endmodule
+        """
+        mix_findings = lint_rtl(bad_seq_comb)
+        self.assertTrue(any("Blocking assignment" in f for f in mix_findings))
+        self.assertTrue(any("Non-blocking assignment" in f for f in mix_findings))
+
+    def test_extract_rtl_summary_and_lexical_retrieve(self) -> None:
+        rtl = """
+        module top_demo #(parameter W = 8) (input wire i_clk, input wire i_rst_n, output wire [W-1:0] o_q);
+            pwm_gen u_pwm (.i_clk(i_clk));
+        endmodule
+        """
+        summary = extract_rtl_summary(rtl)
+        self.assertEqual(summary["top_module"], "top_demo")
+        self.assertEqual(summary["parameters"], ["W"])
+        self.assertEqual(summary["ports"], ["i_clk", "i_rst_n", "o_q"])
+        self.assertEqual(summary["submodules"], ["pwm_gen"])
+
+        hits = _lexical_retrieve("Design a pwm_gen and watchdog_timer controller", top_k=4)
+        mod_names = [h["module"] for h in hits]
+        self.assertIn("pwm_gen", mod_names)
+        self.assertIn("watchdog_timer", mod_names)
+
+    def test_scan_repo_discovers_all_modules(self) -> None:
+        mods = scan_repo()
+        self.assertGreaterEqual(len(mods), 17)
+        self.assertTrue(all(m["tb_file"] for m in mods))
 
     def test_save_outputs(self) -> None:
         result = {
@@ -107,7 +149,7 @@ class AgentHelpersTests(unittest.TestCase):
 class SampleRepoRtlTests(unittest.TestCase):
     def test_all_sample_modules_compile_cleanly(self) -> None:
         v_files = sorted(config.REPO_DIR.glob("*.v"))
-        self.assertGreaterEqual(len(v_files), 12)
+        self.assertGreaterEqual(len(v_files), 17)
         for v_file in v_files:
             with self.subTest(module=v_file.name):
                 res = syntax_check(v_file.read_text(encoding="utf-8"), "")
@@ -116,7 +158,7 @@ class SampleRepoRtlTests(unittest.TestCase):
     def test_all_sample_testbenches_simulate_pass(self) -> None:
         tb_dir = config.REPO_DIR / "tb"
         tb_files = sorted(tb_dir.glob("*_tb.v"))
-        self.assertGreaterEqual(len(tb_files), 8)
+        self.assertGreaterEqual(len(tb_files), 17)
         for tb_file in tb_files:
             mod_name = tb_file.stem.removesuffix("_tb") + ".v"
             rtl_file = config.REPO_DIR / mod_name
@@ -128,6 +170,18 @@ class SampleRepoRtlTests(unittest.TestCase):
                 )
                 self.assertEqual(res["status"], "passed", msg=res["output"])
                 self.assertIn("PASS:", res["output"])
+
+    @unittest.skipUnless(shutil.which("verilator"), "verilator not installed")
+    def test_verilator_lint_on_sample_module(self) -> None:
+        rtl = (config.REPO_DIR / "edge_detector.v").read_text(encoding="utf-8")
+        res = verilator_lint(rtl)
+        self.assertEqual(res["status"], "passed", msg=res["output"])
+
+    @unittest.skipUnless(shutil.which("yosys"), "yosys not installed")
+    def test_yosys_synth_check_on_sample_module(self) -> None:
+        rtl = (config.REPO_DIR / "pwm_gen.v").read_text(encoding="utf-8")
+        res = yosys_synth_check(rtl)
+        self.assertEqual(res["status"], "passed", msg=res["output"])
 
 
 if __name__ == "__main__":

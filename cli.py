@@ -1,0 +1,127 @@
+"""Command-line interface for RTL-Assistant."""
+
+import argparse
+from pathlib import Path
+import sys
+
+import config  # noqa: F401
+from indexer import build_index, scan_repo
+from rtl_agent import (
+    check_environment,
+    generate_rtl,
+    lint_rtl,
+    save_outputs,
+    simulate_rtl,
+    syntax_check,
+)
+
+
+def _cmd_check() -> int:
+    status = check_environment()
+    print("RTL-Assistant Environment Status")
+    print("=" * 40)
+    print(f"Ollama reachable : {status['ollama_reachable']} ({config.OLLAMA_HOST})")
+    print(f"LLM model ready  : {status['llm_ready']} ({config.LLM_MODEL})")
+    print(f"Embed model ready: {status['embed_ready']} ({config.EMBED_MODEL})")
+    print(f"iverilog         : {status['iverilog']}")
+    print(f"vvp              : {status['vvp']}")
+    print(f"verilator        : {status['verilator']}")
+    print(f"yosys            : {status['yosys']}")
+    print(f"Repo modules     : {status['repo_modules']}")
+    print(f"Indexed modules  : {status['indexed_modules']}")
+    if status["error"]:
+        print(f"Ollama note      : {status['error']}")
+    return 0
+
+
+def _cmd_verify_repo() -> int:
+    modules = scan_repo()
+    if not modules:
+        print(f"No modules found in {config.REPO_DIR}")
+        return 1
+
+    failures = 0
+    print(f"Verifying {len(modules)} sample_repo modules...")
+    for mod in modules:
+        name = mod["module"]
+        syn = syntax_check(mod["code"], "")
+        lints = lint_rtl(mod["code"])
+        tb_rel = mod["tb_file"]
+        sim_status = "no-tb"
+        if tb_rel:
+            tb_code = (config.REPO_DIR / tb_rel).read_text(encoding="utf-8")
+            sim = simulate_rtl(mod["code"], tb_code)
+            sim_status = sim["status"]
+            if sim["status"] not in {"passed", "skipped"}:
+                failures += 1
+        if syn["status"] not in {"passed", "skipped"}:
+            failures += 1
+        print(
+            f"- {name:<18} | syntax={syn['status']:<7} | sim={sim_status:<7} | lint_notes={len(lints)}"
+        )
+    return 1 if failures else 0
+
+
+def _cmd_index(include_tb: bool) -> int:
+    stats = build_index(include_tb=include_tb)
+    print(f"Indexed {stats['files']} files, {stats['modules']} modules, {stats['chunks']} chunks.")
+    return 0
+
+
+def _cmd_generate(spec_path: Path, use_rag: bool, run_sim: bool, save: bool) -> int:
+    if not spec_path.is_file():
+        print(f"Specification file not found: {spec_path}", file=sys.stderr)
+        return 1
+    spec_text = spec_path.read_text(encoding="utf-8")
+    res = generate_rtl(
+        spec_text,
+        use_rag=use_rag,
+        run_sim=run_sim,
+        progress_cb=lambda msg: print(f"[progress] {msg}"),
+    )
+    print(f"Syntax   : {res['syntax_report']['status']} - {res['syntax_report']['message']}")
+    print(f"Verilator: {res['verilator_report']['status']} - {res['verilator_report']['message']}")
+    print(f"Yosys    : {res['yosys_report']['status']} - {res['yosys_report']['message']}")
+    print(f"Sim      : {res['sim_report']['status']} - {res['sim_report']['message']}")
+    print(f"Lint     : {len(res['lint_findings'])} note(s)")
+    if save:
+        saved = save_outputs(spec_path.stem, res)
+        print(f"Saved    : {saved['rtl']}, {saved['tb']}, {saved['report']}")
+    return 0 if res["syntax_report"]["status"] in {"passed", "skipped"} else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="RTL-Assistant CLI")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("check", help="Inspect local Ollama, ChromaDB, and EDA tools.")
+    sub.add_parser("verify-repo", help="Compile and simulate all sample_repo IPs.")
+
+    idx_p = sub.add_parser("index", help="Build local ChromaDB index from sample_repo.")
+    idx_p.add_argument("--include-tb", action="store_true", help="Also index testbenches.")
+
+    gen_p = sub.add_parser("generate", help="Draft Verilog-2001 RTL from a specification file.")
+    gen_p.add_argument("--spec", type=Path, required=True, help="Path to specification .txt file.")
+    gen_p.add_argument("--no-rag", action="store_true", help="Disable RAG retrieval (Plain AI baseline).")
+    gen_p.add_argument("--sim", action="store_true", help="Run vvp simulation after compilation.")
+    gen_p.add_argument("--save", action="store_true", help="Save outputs to outputs/ directory.")
+
+    args = parser.parse_args()
+    if args.command == "check":
+        return _cmd_check()
+    if args.command == "verify-repo":
+        return _cmd_verify_repo()
+    if args.command == "index":
+        return _cmd_index(include_tb=args.include_tb)
+    if args.command == "generate":
+        return _cmd_generate(
+            spec_path=args.spec,
+            use_rag=not args.no_rag,
+            run_sim=args.sim,
+            save=args.save,
+        )
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

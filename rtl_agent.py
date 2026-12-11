@@ -9,7 +9,14 @@ import tempfile
 from typing import Any, Callable
 
 import config  # noqa: F401 - ensures telemetry/offline env vars are set first
-from indexer import _embed_text, _strip_comments
+from indexer import (
+    _embed_text,
+    _extract_parameters,
+    _extract_ports,
+    _extract_submodules,
+    _strip_comments,
+    scan_repo,
+)
 
 try:
     import chromadb
@@ -87,15 +94,18 @@ def get_catalog() -> list[dict[str, str]]:
 
 
 def check_environment() -> dict[str, Any]:
-    """Inspect local Ollama server, installed models, iverilog/vvp, and ChromaDB index."""
+    """Inspect local Ollama server, installed models, EDA tools, and ChromaDB index."""
     status: dict[str, Any] = {
         "iverilog": bool(shutil.which("iverilog")),
         "vvp": bool(shutil.which("vvp")),
+        "verilator": bool(shutil.which("verilator")),
+        "yosys": bool(shutil.which("yosys")),
         "ollama_reachable": False,
         "ollama_models": [],
         "llm_ready": False,
         "embed_ready": False,
         "indexed_modules": len(get_catalog()),
+        "repo_modules": len(scan_repo()),
         "error": "",
     }
     if ollama is None:
@@ -121,17 +131,49 @@ def check_environment() -> dict[str, Any]:
     return status
 
 
+def _lexical_retrieve(spec_text: str, top_k: int) -> list[dict[str, Any]]:
+    """Fallback lexical retrieval over `sample_repo` when ChromaDB/Ollama is unavailable."""
+    tokens = {tok.lower() for tok in re.findall(r"[A-Za-z0-9_]{3,}", spec_text)}
+    if not tokens:
+        return []
+    scored: list[dict[str, Any]] = []
+    for mod in scan_repo():
+        mod_name = mod["module"]
+        if re.search(rf"\b{re.escape(mod_name)}\b", spec_text):
+            score = 1.0
+        else:
+            haystack = f"{mod_name} {mod['description']} {mod['ports']} {mod['parameters']}".lower()
+            hay_tokens = set(re.findall(r"[A-Za-z0-9_]{3,}", haystack))
+            overlap = len(tokens & hay_tokens)
+            if overlap == 0:
+                continue
+            score = round(min(0.95, overlap / max(4, len(hay_tokens) * 0.5)), 4)
+        scored.append(
+            {
+                "file": mod["file"],
+                "module": mod_name,
+                "ports": mod["ports"],
+                "parameters": mod["parameters"],
+                "description": mod["description"],
+                "code": mod["code"],
+                "score": score,
+            }
+        )
+    scored.sort(key=lambda item: item["score"], reverse=True)
+    return scored[:top_k]
+
+
 def retrieve(spec_text: str, top_k: int = config.TOP_K) -> list[dict[str, Any]]:
-    """Retrieve relevant RTL modules via exact name match + local vector search."""
+    """Retrieve relevant RTL modules via exact name match + local vector search (with lexical fallback)."""
     if not spec_text.strip():
         return []
     collection = _get_collection()
     if collection is None:
-        return []
+        return _lexical_retrieve(spec_text, top_k=top_k)
 
     total_docs = collection.count()
     if total_docs == 0:
-        return []
+        return _lexical_retrieve(spec_text, top_k=top_k)
 
     results_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
 
@@ -155,44 +197,70 @@ def retrieve(spec_text: str, top_k: int = config.TOP_K) -> list[dict[str, Any]]:
                 "score": 1.0,
             }
 
-    # 2. Vector similarity search using local Ollama embeddings.
+    # 2. Vector similarity search using local Ollama embeddings (fallback to lexical if offline).
     if ollama is not None:
-        ollama_client = ollama.Client(host=config.OLLAMA_HOST)
-        query_emb = _embed_text(ollama_client, spec_text)
-        n_results = min(max(1, top_k), total_docs)
-        query_res = collection.query(
-            query_embeddings=[query_emb],
-            n_results=n_results,
-            include=["documents", "metadatas", "distances"],
-        )
-        q_docs = (query_res.get("documents") or [[]])[0]
-        q_metas = (query_res.get("metadatas") or [[]])[0]
-        q_dists = (query_res.get("distances") or [[]])[0]
+        try:
+            ollama_client = ollama.Client(host=config.OLLAMA_HOST)
+            query_emb = _embed_text(ollama_client, spec_text)
+            n_results = min(max(1, top_k), total_docs)
+            query_res = collection.query(
+                query_embeddings=[query_emb],
+                n_results=n_results,
+                include=["documents", "metadatas", "distances"],
+            )
+            q_docs = (query_res.get("documents") or [[]])[0]
+            q_metas = (query_res.get("metadatas") or [[]])[0]
+            q_dists = (query_res.get("distances") or [[]])[0]
 
-        for doc, meta, dist in zip(q_docs, q_metas, q_dists):
-            if not meta:
-                continue
-            mod_name = str(meta.get("module", ""))
-            file_name = str(meta.get("file", ""))
-            sim_score = round(max(0.0, 1.0 - float(dist)), 4)
-            key = (file_name, mod_name, doc)
-            if key not in results_by_key or sim_score > results_by_key[key]["score"]:
-                results_by_key[key] = {
-                    "file": file_name,
-                    "module": mod_name,
-                    "ports": str(meta.get("ports", "")),
-                    "parameters": str(meta.get("parameters", "")),
-                    "description": str(meta.get("description", "")),
-                    "code": doc,
-                    "score": sim_score,
-                }
+            for doc, meta, dist in zip(q_docs, q_metas, q_dists):
+                if not meta:
+                    continue
+                mod_name = str(meta.get("module", ""))
+                file_name = str(meta.get("file", ""))
+                sim_score = round(max(0.0, 1.0 - float(dist)), 4)
+                key = (file_name, mod_name, doc)
+                if key not in results_by_key or sim_score > results_by_key[key]["score"]:
+                    results_by_key[key] = {
+                        "file": file_name,
+                        "module": mod_name,
+                        "ports": str(meta.get("ports", "")),
+                        "parameters": str(meta.get("parameters", "")),
+                        "description": str(meta.get("description", "")),
+                        "code": doc,
+                        "score": sim_score,
+                    }
+        except RuntimeError:
+            for item in _lexical_retrieve(spec_text, top_k=top_k):
+                key = (item["file"], item["module"], item["code"])
+                if key not in results_by_key:
+                    results_by_key[key] = item
 
     ranked = sorted(results_by_key.values(), key=lambda item: item["score"], reverse=True)
     return ranked[:top_k]
 
 
+def _extract_always_blocks(cleaned_rtl: str) -> list[tuple[str, str]]:
+    """Extract `(sensitivity, body)` pairs for `always @(...) begin ... end` blocks."""
+    blocks: list[tuple[str, str]] = []
+    pattern = re.compile(r"\balways\s*@\s*\(([^)]*)\)\s*begin\b")
+    for match in pattern.finditer(cleaned_rtl):
+        sens = match.group(1)
+        pos = match.end()
+        depth = 1
+        for tok in re.finditer(r"\b(?:begin|end)\b", cleaned_rtl[pos:]):
+            if tok.group(0) == "begin":
+                depth += 1
+            else:
+                depth -= 1
+                if depth == 0:
+                    body = cleaned_rtl[pos : pos + tok.start()]
+                    blocks.append((sens, body))
+                    break
+    return blocks
+
+
 def lint_rtl(rtl: str) -> list[str]:
-    """Run lightweight static Verilog-2001 style and sanity checks on generated RTL."""
+    """Run static Verilog-2001 style and synthesizability checks on generated RTL."""
     if not rtl.strip():
         return ["RTL code is empty."]
 
@@ -211,7 +279,143 @@ def lint_rtl(rtl: str) -> list[str]:
     if case_count > default_count:
         findings.append("One or more `case` statements may be missing a `default:` branch.")
 
-    return findings
+    for sens, body in _extract_always_blocks(cleaned):
+        is_seq = bool(re.search(r"\b(?:posedge|negedge)\b", sens))
+        is_comb = sens.strip() in {"*", "* "}
+        # Strip `for (...)` headers before checking assignments
+        body_no_for = re.sub(r"\bfor\s*\([^)]*\)", "", body)
+        if is_seq:
+            if re.search(r"(?<![<>=!])=(?!=)", body_no_for):
+                findings.append(
+                    "Blocking assignment (`=`) found inside sequential `always @(posedge ...)` block (prefer `<=`)."
+                )
+        elif is_comb:
+            if "<=" in body_no_for:
+                findings.append(
+                    "Non-blocking assignment (`<=`) found inside combinational `always @(*)` block (prefer `=`)."
+                )
+        else:
+            findings.append(
+                f"Explicit combinational sensitivity list `@({sens.strip()})` detected (prefer `always @(*)` to avoid latch/mismatch bugs)."
+            )
+
+    # Deduplicate while preserving order
+    return list(dict.fromkeys(findings))
+
+
+def extract_rtl_summary(rtl: str) -> dict[str, Any]:
+    """Extract top-level module metadata (name, ports, parameters, submodules, LOC) from RTL."""
+    cleaned = _strip_comments(rtl)
+    mod_match = re.search(r"\bmodule\s+([A-Za-z_][A-Za-z0-9_$]*)\b", cleaned)
+    top_module = mod_match.group(1) if mod_match else ""
+    return {
+        "top_module": top_module,
+        "ports": _extract_ports(rtl) if rtl.strip() else [],
+        "parameters": _extract_parameters(rtl) if rtl.strip() else [],
+        "submodules": _extract_submodules(rtl, top_module) if top_module else [],
+        "lines": len(rtl.splitlines()) if rtl.strip() else 0,
+    }
+
+
+def verilator_lint(rtl: str) -> dict[str, Any]:
+    """Run `verilator --lint-only -Wall` on RTL if Verilator is installed."""
+    verilator_bin = shutil.which("verilator")
+    if not verilator_bin:
+        return {
+            "status": "skipped",
+            "passed": None,
+            "message": "Verilator is not installed; lint check skipped.",
+            "output": "",
+        }
+    if not rtl.strip():
+        return {
+            "status": "failed",
+            "passed": False,
+            "message": "Generated RTL is empty.",
+            "output": "",
+        }
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        summary = extract_rtl_summary(rtl)
+        fname = f"{summary['top_module'] or 'design'}.v"
+        rtl_file = tmp_path / fname
+        rtl_file.write_text(rtl, encoding="utf-8")
+        cmd = [
+            verilator_bin,
+            "--lint-only",
+            "-Wall",
+            "-Wno-DECLFILENAME",
+            "--language",
+            "1364-2001",
+        ]
+        if Path(config.REPO_DIR).is_dir():
+            cmd.extend(["-y", str(config.REPO_DIR)])
+        cmd.append(str(rtl_file))
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        combined = (proc.stdout + "\n" + proc.stderr).strip()
+        if proc.returncode == 0:
+            return {
+                "status": "passed",
+                "passed": True,
+                "message": "Verilator --lint-only -Wall passed.",
+                "output": combined,
+            }
+        return {
+            "status": "failed",
+            "passed": False,
+            "message": f"Verilator lint reported warnings/errors (exit code {proc.returncode}).",
+            "output": combined,
+        }
+
+
+def yosys_synth_check(rtl: str) -> dict[str, Any]:
+    """Run a quick Yosys synthesis-readiness check (`proc; check`) if Yosys is installed."""
+    yosys_bin = shutil.which("yosys")
+    if not yosys_bin:
+        return {
+            "status": "skipped",
+            "passed": None,
+            "message": "Yosys is not installed; synthesis check skipped.",
+            "output": "",
+        }
+    if not rtl.strip():
+        return {
+            "status": "failed",
+            "passed": False,
+            "message": "Generated RTL is empty.",
+            "output": "",
+        }
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        summary = extract_rtl_summary(rtl)
+        top_mod = summary["top_module"]
+        rtl_file = tmp_path / f"{top_mod or 'design'}.v"
+        rtl_file.write_text(rtl, encoding="utf-8")
+        repo_cmds: list[str] = []
+        if Path(config.REPO_DIR).is_dir():
+            for v_path in sorted(Path(config.REPO_DIR).glob("*.v")):
+                if v_path.stem != top_mod:
+                    repo_cmds.append(f"read_verilog -I{config.REPO_DIR} {v_path}")
+        top_opt = f"-top {top_mod}" if top_mod else "-auto-top"
+        script_parts = [*repo_cmds, f"read_verilog -I{config.REPO_DIR} {rtl_file}", f"hierarchy {top_opt}", "proc", "check -assert"]
+        script = "; ".join(script_parts)
+        proc = subprocess.run([yosys_bin, "-q", "-p", script], capture_output=True, text=True, check=False)
+        combined = (proc.stdout + "\n" + proc.stderr).strip()
+        if proc.returncode == 0:
+            return {
+                "status": "passed",
+                "passed": True,
+                "message": "Yosys `hierarchy; proc; check` synthesis readiness passed.",
+                "output": combined,
+            }
+        return {
+            "status": "failed",
+            "passed": False,
+            "message": f"Yosys synthesis check failed (exit code {proc.returncode}).",
+            "output": combined,
+        }
 
 
 def syntax_check(rtl: str, tb: str) -> dict[str, Any]:
@@ -467,6 +671,8 @@ def save_outputs(prefix: str, result: dict[str, Any], output_dir: Path = config.
 
     syntax_rep = result.get("syntax_report", {})
     sim_rep = result.get("sim_report", {})
+    verilator_rep = result.get("verilator_report", {})
+    yosys_rep = result.get("yosys_report", {})
     lint_items = result.get("lint_findings", [])
     retrieved = result.get("retrieved", [])
 
@@ -493,6 +699,14 @@ def save_outputs(prefix: str, result: dict[str, Any], output_dir: Path = config.
             "## Simulation Check (`vvp`)",
             f"- **Status:** `{sim_rep.get('status', 'skipped')}`",
             f"- **Message:** {sim_rep.get('message', '')}",
+            "",
+            "## Verilator Lint (`verilator --lint-only -Wall`)",
+            f"- **Status:** `{verilator_rep.get('status', 'skipped')}`",
+            f"- **Message:** {verilator_rep.get('message', '')}",
+            "",
+            "## Yosys Synthesis Check",
+            f"- **Status:** `{yosys_rep.get('status', 'skipped')}`",
+            f"- **Message:** {yosys_rep.get('message', '')}",
             "",
             "## Static Lint Notes",
             *(f"- {note}" for note in (lint_items or ["None"])),
@@ -570,15 +784,32 @@ def generate_rtl(
         warnings.append(f"Performed {attempts} automated syntax-repair attempt(s); final status: {report['status']}.")
 
     lint_findings = lint_rtl(rtl)
+    rtl_summary = extract_rtl_summary(rtl)
+    verilator_report: dict[str, Any] = {
+        "status": "skipped",
+        "passed": None,
+        "message": "Skipped because iverilog syntax check did not pass.",
+        "output": "",
+    }
+    yosys_report: dict[str, Any] = {
+        "status": "skipped",
+        "passed": None,
+        "message": "Skipped because iverilog syntax check did not pass.",
+        "output": "",
+    }
     sim_report: dict[str, Any] = {
         "status": "skipped",
         "passed": None,
         "message": "Simulation not requested.",
         "output": "",
     }
-    if run_sim and report["status"] == "passed":
-        _notify("Running `vvp` simulation...")
-        sim_report = simulate_rtl(rtl, tb)
+    if report["status"] == "passed":
+        _notify("Running Verilator & Yosys checks (if installed)...")
+        verilator_report = verilator_lint(rtl)
+        yosys_report = yosys_synth_check(rtl)
+        if run_sim:
+            _notify("Running `vvp` simulation...")
+            sim_report = simulate_rtl(rtl, tb)
 
     return {
         "rtl": rtl,
@@ -587,6 +818,9 @@ def generate_rtl(
         "prompt_used": prompt,
         "syntax_report": report,
         "sim_report": sim_report,
+        "verilator_report": verilator_report,
+        "yosys_report": yosys_report,
+        "rtl_summary": rtl_summary,
         "lint_findings": lint_findings,
         "warnings": warnings,
     }

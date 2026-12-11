@@ -2,6 +2,8 @@
 // Project      : RTL_ASSISTANT_SYNTHETIC_DEMO
 // Author       : Demo
 // Classification: SYNTHETIC PUBLIC DEMO DATA
+// Description  : Parameterizable synchronous single-clock FIFO with full,
+//                empty, and occupancy count outputs.
 // =========================================================================
 
 module fifo_sync #(

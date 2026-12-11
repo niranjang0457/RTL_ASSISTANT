@@ -6,15 +6,18 @@ import re
 import streamlit as st
 from pypdf import PdfReader
 
-from config import EMBED_MODEL, LLM_MODEL, OLLAMA_HOST, SPECS_DIR, TEMPERATURE, TOP_K
-from indexer import build_index
+from config import EMBED_MODEL, LLM_MODEL, OLLAMA_HOST, REPO_DIR, SPECS_DIR, TEMPERATURE, TOP_K
+from indexer import build_index, scan_repo
 from rtl_agent import (
     check_environment,
     generate_rtl,
     get_catalog,
     retrieve,  # noqa: F401
     save_outputs,
-    syntax_check,  # noqa: F401
+    simulate_rtl,
+    syntax_check,
+    verilator_lint,
+    yosys_synth_check,
 )
 
 
@@ -84,8 +87,23 @@ def _count_reused_modules(result: dict) -> list[str]:
     ]
 
 
+def _render_status_card(title: str, report: dict) -> None:
+    """Render a compact status card for syntax, simulation, Verilator, or Yosys."""
+    st.subheader(title)
+    status = report.get("status", "skipped")
+    msg = report.get("message", "")
+    if status == "passed":
+        st.success(msg or "Passed")
+    elif status == "skipped":
+        st.info(msg or "Skipped")
+    else:
+        st.error(msg or "Failed")
+    if report.get("output"):
+        st.code(report["output"], language="text")
+
+
 def _render_result_tab(tab_label: str, result: dict, show_rag_details: bool) -> None:
-    """Render generation outputs, syntax/sim/lint reports, and export buttons."""
+    """Render generation outputs, EDA verification reports, and export buttons."""
     st.warning(
         "Draft RTL only: generated code must be reviewed, simulated, and verified by an RTL engineer before use."
     )
@@ -97,7 +115,17 @@ def _render_result_tab(tab_label: str, result: dict, show_rag_details: bool) -> 
     tb_code = result.get("testbench", "")
     syntax_rep = result.get("syntax_report", {})
     sim_rep = result.get("sim_report", {})
+    verilator_rep = result.get("verilator_report", {"status": "skipped", "message": "Not run."})
+    yosys_rep = result.get("yosys_report", {"status": "skipped", "message": "Not run."})
     lint_findings = result.get("lint_findings", [])
+    summary = result.get("rtl_summary", {})
+
+    if summary and summary.get("top_module"):
+        s1, s2, s3, s4 = st.columns(4)
+        s1.metric("Top Module", summary["top_module"])
+        s2.metric("Ports", len(summary.get("ports", [])))
+        s3.metric("Submodules", len(summary.get("submodules", [])))
+        s4.metric("RTL Lines", summary.get("lines", 0))
 
     if show_rag_details:
         retrieved = result.get("retrieved", [])
@@ -121,28 +149,15 @@ def _render_result_tab(tab_label: str, result: dict, show_rag_details: bool) -> 
 
     check_col1, check_col2 = st.columns(2)
     with check_col1:
-        st.subheader("Verilog-2001 Syntax Check (`iverilog -g2001`)")
-        status = syntax_rep.get("status", "unknown")
-        if status == "passed":
-            st.success(syntax_rep.get("message", "Passed"))
-        elif status == "skipped":
-            st.info(syntax_rep.get("message", "Skipped"))
-        else:
-            st.error(syntax_rep.get("message", "Failed"))
-        if syntax_rep.get("output"):
-            st.code(syntax_rep["output"], language="text")
-
+        _render_status_card("Verilog-2001 Syntax (`iverilog -g2001`)", syntax_rep)
     with check_col2:
-        st.subheader("Simulation Check (`vvp`)")
-        sim_status = sim_rep.get("status", "skipped")
-        if sim_status == "passed":
-            st.success(sim_rep.get("message", "Passed"))
-        elif sim_status == "skipped":
-            st.info(sim_rep.get("message", "Skipped"))
-        else:
-            st.error(sim_rep.get("message", "Failed"))
-        if sim_rep.get("output"):
-            st.code(sim_rep["output"], language="text")
+        _render_status_card("Simulation (`vvp`)", sim_rep)
+
+    eda_col1, eda_col2 = st.columns(2)
+    with eda_col1:
+        _render_status_card("Verilator Lint (`--lint-only -Wall`)", verilator_rep)
+    with eda_col2:
+        _render_status_card("Yosys Synthesis Check (`proc; check`)", yosys_rep)
 
     if lint_findings:
         with st.expander(f"Static Verilog-2001 Lint Notes ({len(lint_findings)})", expanded=True):
@@ -215,6 +230,9 @@ def main() -> None:
             st.write(f"- **Embed model ready:** {'Yes' if env_status['embed_ready'] else 'No'}")
             st.write(f"- **iverilog:** {'Installed' if env_status['iverilog'] else 'Not found'}")
             st.write(f"- **vvp:** {'Installed' if env_status['vvp'] else 'Not found'}")
+            st.write(f"- **verilator:** {'Installed' if env_status.get('verilator') else 'Not found'}")
+            st.write(f"- **yosys:** {'Installed' if env_status.get('yosys') else 'Not found'}")
+            st.write(f"- **Repo modules:** `{env_status.get('repo_modules', 0)}`")
             st.write(f"- **Indexed modules:** `{env_status['indexed_modules']}`")
             if env_status["error"]:
                 st.caption(f"Ollama note: {env_status['error']}")
@@ -250,97 +268,137 @@ def main() -> None:
     if "spec_text" not in st.session_state:
         st.session_state["spec_text"] = ""
 
-    st.subheader("1. Load or Enter Specification")
-    btn_col1, btn_col2, sel_col = st.columns([1, 1, 2])
-    with btn_col1:
-        if st.button("Load spec_uart_ctrl.txt (RAG Match)", use_container_width=True):
-            spec_path = SPECS_DIR / "spec_uart_ctrl.txt"
-            st.session_state["spec_text"] = spec_path.read_text(encoding="utf-8") if spec_path.exists() else ""
-    with btn_col2:
-        if st.button("Load spec_no_match.txt (No Repo Match)", use_container_width=True):
-            spec_path = SPECS_DIR / "spec_no_match.txt"
-            st.session_state["spec_text"] = spec_path.read_text(encoding="utf-8") if spec_path.exists() else ""
-    with sel_col:
-        sample_specs = _list_sample_specs()
-        if sample_specs:
-            spec_names = ["(Choose any sample spec...)"] + [p.name for p in sample_specs]
-            chosen = st.selectbox("Sample Specifications", spec_names, label_visibility="collapsed")
-            if chosen != "(Choose any sample spec...)" and st.button("Load Selected Spec", use_container_width=True):
-                st.session_state["spec_text"] = (SPECS_DIR / chosen).read_text(encoding="utf-8")
+    workbench_tab, explorer_tab = st.tabs(["Spec-to-RTL Workbench", "IP Library Explorer"])
 
-    uploaded = st.file_uploader(
-        "Or upload a specification (.txt or text-based .pdf; image-only scanned PDFs are not supported)",
-        type=["txt", "pdf"],
-    )
-    if uploaded is not None:
-        try:
-            st.session_state["spec_text"] = _read_uploaded_spec(uploaded)
-        except Exception as exc:
-            st.error(str(exc))
-
-    spec_input = st.text_area(
-        "Specification Text",
-        key="spec_text",
-        height=260,
-        placeholder="Paste a Verilog-2001 module specification or load one of the sample specs above...",
-    )
-
-    btn_label = "Generate RTL (RAG vs Plain AI)" if compare_plain else "Generate RTL (RAG Only)"
-    if st.button(btn_label, type="primary"):
-        if not spec_input.strip():
-            st.error("Specification is empty. Please enter or load a specification first.")
+    with explorer_tab:
+        st.subheader("Sample Repository IP Library")
+        repo_mods = scan_repo()
+        if not repo_mods:
+            st.info(f"No Verilog modules found in `{REPO_DIR}`.")
         else:
+            mod_names = [m["module"] for m in repo_mods]
+            selected_name = st.selectbox("Select IP Module", mod_names)
+            selected_mod = next(m for m in repo_mods if m["module"] == selected_name)
+
+            st.markdown(f"**File:** `{selected_mod['file']}` | **Testbench:** `{selected_mod['tb_file'] or 'None'}`")
+            if selected_mod.get("description"):
+                st.info(selected_mod["description"])
+            st.write(f"**Parameters:** `{selected_mod['parameters'] or 'none'}`")
+            st.write(f"**Ports:** `{selected_mod['ports'] or 'none'}`")
+
+            if st.button("Run Live Verification (iverilog + vvp + Verilator + Yosys)", key="verify_ip_btn"):
+                rtl_src = selected_mod["code"]
+                tb_src = (
+                    (REPO_DIR / selected_mod["tb_file"]).read_text(encoding="utf-8")
+                    if selected_mod["tb_file"]
+                    else ""
+                )
+                c1, c2 = st.columns(2)
+                with c1:
+                    _render_status_card("iverilog -g2001", syntax_check(rtl_src, tb_src))
+                    _render_status_card("Verilator Lint", verilator_lint(rtl_src))
+                with c2:
+                    _render_status_card("vvp Simulation", simulate_rtl(rtl_src, tb_src))
+                    _render_status_card("Yosys Synthesis", yosys_synth_check(rtl_src))
+
+            with st.expander("View Module RTL Source", expanded=True):
+                st.code(selected_mod["code"], language="verilog")
+            if selected_mod["tb_file"]:
+                with st.expander("View Self-Checking Testbench"):
+                    st.code((REPO_DIR / selected_mod["tb_file"]).read_text(encoding="utf-8"), language="verilog")
+
+    with workbench_tab:
+        st.subheader("1. Load or Enter Specification")
+        btn_col1, btn_col2, sel_col = st.columns([1, 1, 2])
+        with btn_col1:
+            if st.button("Load spec_uart_ctrl.txt (RAG Match)", use_container_width=True):
+                spec_path = SPECS_DIR / "spec_uart_ctrl.txt"
+                st.session_state["spec_text"] = spec_path.read_text(encoding="utf-8") if spec_path.exists() else ""
+        with btn_col2:
+            if st.button("Load spec_no_match.txt (No Repo Match)", use_container_width=True):
+                spec_path = SPECS_DIR / "spec_no_match.txt"
+                st.session_state["spec_text"] = spec_path.read_text(encoding="utf-8") if spec_path.exists() else ""
+        with sel_col:
+            sample_specs = _list_sample_specs()
+            if sample_specs:
+                spec_names = ["(Choose any sample spec...)"] + [p.name for p in sample_specs]
+                chosen = st.selectbox("Sample Specifications", spec_names, label_visibility="collapsed")
+                if chosen != "(Choose any sample spec...)" and st.button("Load Selected Spec", use_container_width=True):
+                    st.session_state["spec_text"] = (SPECS_DIR / chosen).read_text(encoding="utf-8")
+
+        uploaded = st.file_uploader(
+            "Or upload a specification (.txt or text-based .pdf; image-only scanned PDFs are not supported)",
+            type=["txt", "pdf"],
+        )
+        if uploaded is not None:
             try:
-                status_box = st.empty()
+                st.session_state["spec_text"] = _read_uploaded_spec(uploaded)
+            except Exception as exc:
+                st.error(str(exc))
 
-                def _progress(msg: str) -> None:
-                    status_box.info(msg)
+        spec_input = st.text_area(
+            "Specification Text",
+            key="spec_text",
+            height=260,
+            placeholder="Paste a Verilog-2001 module specification or load one of the sample specs above...",
+        )
 
-                with st.spinner("Running local RTL-Assistant pipeline..."):
-                    rag_result = generate_rtl(
-                        spec_input,
-                        use_rag=True,
-                        top_k=top_k,
-                        temperature=temperature,
-                        run_sim=run_sim,
-                        progress_cb=_progress,
-                    )
-                    plain_result = (
-                        generate_rtl(
+        btn_label = "Generate RTL (RAG vs Plain AI)" if compare_plain else "Generate RTL (RAG Only)"
+        if st.button(btn_label, type="primary"):
+            if not spec_input.strip():
+                st.error("Specification is empty. Please enter or load a specification first.")
+            else:
+                try:
+                    status_box = st.empty()
+
+                    def _progress(msg: str) -> None:
+                        status_box.info(msg)
+
+                    with st.spinner("Running local RTL-Assistant pipeline..."):
+                        rag_result = generate_rtl(
                             spec_input,
-                            use_rag=False,
+                            use_rag=True,
                             top_k=top_k,
                             temperature=temperature,
                             run_sim=run_sim,
                             progress_cb=_progress,
                         )
-                        if compare_plain
-                        else None
-                    )
-                status_box.empty()
-                st.session_state["rag_result"] = rag_result
-                st.session_state["plain_result"] = plain_result
-            except Exception as exc:
-                st.error(f"Generation failed: {exc}")
+                        plain_result = (
+                            generate_rtl(
+                                spec_input,
+                                use_rag=False,
+                                top_k=top_k,
+                                temperature=temperature,
+                                run_sim=run_sim,
+                                progress_cb=_progress,
+                            )
+                            if compare_plain
+                            else None
+                        )
+                    status_box.empty()
+                    st.session_state["rag_result"] = rag_result
+                    st.session_state["plain_result"] = plain_result
+                except Exception as exc:
+                    st.error(f"Generation failed: {exc}")
 
-    if "rag_result" in st.session_state:
-        rag_res = st.session_state["rag_result"]
-        plain_res = st.session_state.get("plain_result")
+        if "rag_result" in st.session_state:
+            rag_res = st.session_state["rag_result"]
+            plain_res = st.session_state.get("plain_result")
 
-        if plain_res is not None:
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric("RAG Syntax", rag_res["syntax_report"]["status"].upper())
-            m2.metric("Plain AI Syntax", plain_res["syntax_report"]["status"].upper())
-            m3.metric("RAG Reused IPs", len(_count_reused_modules(rag_res)))
-            m4.metric("RAG Lint Notes", len(rag_res.get("lint_findings", [])))
+            if plain_res is not None:
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("RAG Syntax", rag_res["syntax_report"]["status"].upper())
+                m2.metric("Plain AI Syntax", plain_res["syntax_report"]["status"].upper())
+                m3.metric("RAG Reused IPs", len(_count_reused_modules(rag_res)))
+                m4.metric("RAG Lint Notes", len(rag_res.get("lint_findings", [])))
 
-            tab_rag, tab_plain = st.tabs(["With Repo Knowledge (RAG)", "Plain AI (No Repo)"])
-            with tab_rag:
+                tab_rag, tab_plain = st.tabs(["With Repo Knowledge (RAG)", "Plain AI (No Repo)"])
+                with tab_rag:
+                    _render_result_tab("rag", rag_res, show_rag_details=True)
+                with tab_plain:
+                    _render_result_tab("plain", plain_res, show_rag_details=False)
+            else:
                 _render_result_tab("rag", rag_res, show_rag_details=True)
-            with tab_plain:
-                _render_result_tab("plain", plain_res, show_rag_details=False)
-        else:
-            _render_result_tab("rag", rag_res, show_rag_details=True)
 
 
 if __name__ == "__main__":
