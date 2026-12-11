@@ -1,0 +1,35 @@
+SPECIFICATION: cdc_async_bridge (Synthetic Public Demo)
+==========================================================
+
+1. Overview
+Design a synthesizable Verilog-2001 dual-clock bridge named `cdc_async_bridge`
+that synchronizes resets in both clock domains (`reset_sync`), transfers
+data safely across clock domains (`fifo_async_gray`), and synchronizes status
+flags (`sync_2ff`).
+
+2. Parameters
+- DATA_WIDTH : Integer, default 8
+- ADDR_WIDTH : Integer, default 4
+
+3. Port Table
+| Port Name     | Direction | Width      | Description                          |
+|---------------|-----------|------------|--------------------------------------|
+| i_wr_clk      | input     | 1          | Write-domain clock                   |
+| i_rd_clk      | input     | 1          | Read-domain clock                    |
+| i_async_rst_n | input     | 1          | Asynchronous active-low system reset |
+| i_wr_en       | input     | 1          | Write enable                         |
+| i_wr_data     | input     | DATA_WIDTH | Write data                           |
+| o_wr_full     | output    | 1          | Write-domain FIFO full               |
+| i_rd_en       | input     | 1          | Read enable                          |
+| o_rd_data     | output    | DATA_WIDTH | Read data                            |
+| o_rd_empty    | output    | 1          | Read-domain FIFO empty               |
+| o_rd_full_sync| output    | 1          | Write-full flag synced to rd_clk     |
+
+4. Functional Behavior
+- Instantiate two `reset_sync` blocks to derive `wr_rst_n_sync` and `rd_rst_n_sync`.
+- Instantiate `fifo_async_gray` with `wr_rst_n_sync` and `rd_rst_n_sync`.
+- Synchronize `o_wr_full` into `i_rd_clk` using `sync_2ff` to drive `o_rd_full_sync`.
+
+5. Required Coding Style
+- Pure Verilog-2001 only (`iverilog -g2001`).
+- Named port connections for `reset_sync`, `fifo_async_gray`, and `sync_2ff`.

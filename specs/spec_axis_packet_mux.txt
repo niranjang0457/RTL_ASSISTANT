@@ -1,0 +1,41 @@
+SPECIFICATION: axis_packet_mux (Synthetic Public Demo)
+=========================================================
+
+1. Overview
+Design a synthesizable Verilog-2001 2-to-1 AXI4-Stream packet multiplexer named
+`axis_packet_mux` that arbitrates between two input streams using `arbiter_rr`,
+registers the selected output stream with `axis_pipeline_stage`, and computes
+a running CRC-16 (`crc16_ccitt`) over transmitted bytes.
+
+2. Parameters
+- DATA_WIDTH : Integer, default 32
+
+3. Port Table
+| Port Name    | Direction | Width          | Description                      |
+|--------------|-----------|----------------|----------------------------------|
+| i_clk        | input     | 1              | System clock                     |
+| i_rst_n      | input     | 1              | Active-low asynchronous reset    |
+| i_s0_tvalid  | input     | 1              | Stream 0 valid                   |
+| o_s0_tready  | output    | 1              | Stream 0 ready                   |
+| i_s0_tdata   | input     | DATA_WIDTH     | Stream 0 data                    |
+| i_s0_tlast   | input     | 1              | Stream 0 packet end              |
+| i_s1_tvalid  | input     | 1              | Stream 1 valid                   |
+| o_s1_tready  | output    | 1              | Stream 1 ready                   |
+| i_s1_tdata   | input     | DATA_WIDTH     | Stream 1 data                    |
+| i_s1_tlast   | input     | 1              | Stream 1 packet end              |
+| o_m_tvalid   | output    | 1              | Output stream valid              |
+| i_m_tready   | input     | 1              | Output stream ready              |
+| o_m_tdata    | output    | DATA_WIDTH     | Output stream data               |
+| o_m_tlast    | output    | 1              | Output stream packet end         |
+| o_crc        | output    | 16             | Running CRC-16 of output LSB     |
+
+4. Functional Behavior
+- Use `arbiter_rr` (`NUM_REQ=2`) to grant stream 0 or stream 1.
+- Feed the granted stream into `axis_pipeline_stage`.
+- Update `crc16_ccitt` on `o_m_tdata[7:0]` whenever `o_m_tvalid && i_m_tready`,
+  clearing the CRC on `o_m_tlast`.
+
+5. Required Coding Style
+- Pure Verilog-2001 only (`iverilog -g2001`).
+- Active-low asynchronous reset `i_rst_n`, `i_`/`o_` ports, and named port
+  connections for `arbiter_rr`, `axis_pipeline_stage`, and `crc16_ccitt`.

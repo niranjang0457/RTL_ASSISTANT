@@ -282,8 +282,8 @@ def lint_rtl(rtl: str) -> list[str]:
     for sens, body in _extract_always_blocks(cleaned):
         is_seq = bool(re.search(r"\b(?:posedge|negedge)\b", sens))
         is_comb = sens.strip() in {"*", "* "}
-        # Strip `for (...)` headers before checking assignments
-        body_no_for = re.sub(r"\bfor\s*\([^)]*\)", "", body)
+        # Strip `for (...)` headers (supporting one level of nested parens) before checking assignments
+        body_no_for = re.sub(r"\bfor\s*\((?:[^()]|\([^()]*\))*\)", "", body)
         if is_seq:
             if re.search(r"(?<![<>=!])=(?!=)", body_no_for):
                 findings.append(
@@ -369,8 +369,23 @@ def verilator_lint(rtl: str) -> dict[str, Any]:
         }
 
 
+def _parse_yosys_stats(output: str) -> dict[str, int]:
+    """Parse cell, flip-flop, and wire counts from Yosys `stat` output."""
+    cells_m = re.search(r"Number of cells:\s+(\d+)", output)
+    wires_m = re.search(r"Number of wires:\s+(\d+)", output)
+    dff_count = sum(
+        int(m.group(1))
+        for m in re.finditer(r"^\s*\$_?(?:DFF|SDFF|ADFF|DFFE|DLATCH)[^\s]*\s+(\d+)\s*$", output, re.MULTILINE)
+    )
+    return {
+        "cells": int(cells_m.group(1)) if cells_m else 0,
+        "flip_flops": dff_count,
+        "wires": int(wires_m.group(1)) if wires_m else 0,
+    }
+
+
 def yosys_synth_check(rtl: str) -> dict[str, Any]:
-    """Run a quick Yosys synthesis-readiness check (`proc; check`) if Yosys is installed."""
+    """Run a quick Yosys synthesis-readiness check (`proc; check; stat`) if Yosys is installed."""
     yosys_bin = shutil.which("yosys")
     if not yosys_bin:
         return {
@@ -378,6 +393,7 @@ def yosys_synth_check(rtl: str) -> dict[str, Any]:
             "passed": None,
             "message": "Yosys is not installed; synthesis check skipped.",
             "output": "",
+            "stats": {},
         }
     if not rtl.strip():
         return {
@@ -385,6 +401,7 @@ def yosys_synth_check(rtl: str) -> dict[str, Any]:
             "passed": False,
             "message": "Generated RTL is empty.",
             "output": "",
+            "stats": {},
         }
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -398,23 +415,39 @@ def yosys_synth_check(rtl: str) -> dict[str, Any]:
             for v_path in sorted(Path(config.REPO_DIR).glob("*.v")):
                 if v_path.stem != top_mod:
                     repo_cmds.append(f"read_verilog -I{config.REPO_DIR} {v_path}")
+        stat_file = tmp_path / "stat.txt"
         top_opt = f"-top {top_mod}" if top_mod else "-auto-top"
-        script_parts = [*repo_cmds, f"read_verilog -I{config.REPO_DIR} {rtl_file}", f"hierarchy {top_opt}", "proc", "check -assert"]
+        script_parts = [
+            *repo_cmds,
+            f"read_verilog -I{config.REPO_DIR} {rtl_file}",
+            f"hierarchy {top_opt}",
+            "proc",
+            "opt_clean",
+            "check -assert",
+            f"tee -q -o {stat_file} stat",
+        ]
         script = "; ".join(script_parts)
         proc = subprocess.run([yosys_bin, "-q", "-p", script], capture_output=True, text=True, check=False)
-        combined = (proc.stdout + "\n" + proc.stderr).strip()
+        stat_text = stat_file.read_text(encoding="utf-8") if stat_file.is_file() else ""
+        combined = (proc.stdout + "\n" + proc.stderr + "\n" + stat_text).strip()
         if proc.returncode == 0:
+            stats = _parse_yosys_stats(stat_text or combined)
             return {
                 "status": "passed",
                 "passed": True,
-                "message": "Yosys `hierarchy; proc; check` synthesis readiness passed.",
+                "message": (
+                    f"Yosys synthesis passed ({stats['cells']} cells, "
+                    f"{stats['flip_flops']} FFs, {stats['wires']} wires)."
+                ),
                 "output": combined,
+                "stats": stats,
             }
         return {
             "status": "failed",
             "passed": False,
             "message": f"Yosys synthesis check failed (exit code {proc.returncode}).",
             "output": combined,
+            "stats": {},
         }
 
 
@@ -804,12 +837,33 @@ def generate_rtl(
         "output": "",
     }
     if report["status"] == "passed":
-        _notify("Running Verilator & Yosys checks (if installed)...")
-        verilator_report = verilator_lint(rtl)
-        yosys_report = yosys_synth_check(rtl)
         if run_sim:
             _notify("Running `vvp` simulation...")
             sim_report = simulate_rtl(rtl, tb)
+            if sim_report["status"] == "failed":
+                _notify("Simulation failed; attempting 1 simulation-feedback repair...")
+                sim_repair_prompt = (
+                    "Your Verilog-2001 RTL and testbench compiled, but `vvp` simulation failed.\n"
+                    f"Simulation output:\n{sim_report['output']}\n\n"
+                    "Fix the RTL or testbench bug and return them using the exact delimiters "
+                    "===RTL_START===, ===RTL_END===, ===TB_START===, ===TB_END===.\n\n"
+                    f"Original specification:\n{spec_text}\n\n"
+                    f"Previous RTL:\n{rtl}\n\nPrevious Testbench:\n{tb}"
+                )
+                raw_sim_fix = _call_local_llm(sim_repair_prompt, temperature=temperature)
+                rtl_fix, tb_fix, sim_parse_warnings = _parse_rtl_and_tb(raw_sim_fix)
+                warnings.extend(sim_parse_warnings)
+                fix_syntax = syntax_check(rtl_fix, tb_fix)
+                if fix_syntax["status"] == "passed":
+                    rtl, tb, report = rtl_fix, tb_fix, fix_syntax
+                    sim_report = simulate_rtl(rtl, tb)
+                    lint_findings = lint_rtl(rtl)
+                    rtl_summary = extract_rtl_summary(rtl)
+                warnings.append(f"Performed 1 simulation-feedback repair attempt; final sim status: {sim_report['status']}.")
+
+        _notify("Running Verilator & Yosys checks (if installed)...")
+        verilator_report = verilator_lint(rtl)
+        yosys_report = yosys_synth_check(rtl)
 
     return {
         "rtl": rtl,
